@@ -274,6 +274,8 @@ def evaluate_pipeline(
     for i, q in enumerate(queries):
         q_feat = query_features[i]
         c = q["case_name"]
+        if c not in per_case:
+            per_case[c] = {"total": 0, "hits": 0, "blocks": 0}
         per_case[c]["total"] += 1
 
         if is_distance:
@@ -644,12 +646,12 @@ def main():
         tune_neg_single = feats["sscd_resnet50"]["tune_neg"]
         test_neg_single = feats["sscd_resnet50"]["test_neg"]
 
-        tune_strat_b = [np.vstack([tune_sscd_single[i][None, :], tune_geo[i]]) for i in range(len(tune_queries))]
+        tune_strat_b = [np.vstack([tune_sscd_single[i][None, :], tune_geo[i]]) for i in range(len(tuning_queries))]
         test_strat_b = [np.vstack([test_sscd_single[i][None, :], test_geo[i]]) for i in range(len(test_queries))]
         tune_neg_strat_b = [np.vstack([tune_neg_single[i][None, :], neg_geo[:10][i]]) for i in range(10)]
         test_neg_strat_b = [np.vstack([test_neg_single[i][None, :], neg_geo[10:][i]]) for i in range(len(test_negatives))]
 
-        tune_strat_c = [np.vstack([tune_sscd_single[i][None, :], tune_geo[i], tune_tiles[i]]) for i in range(len(tune_queries))]
+        tune_strat_c = [np.vstack([tune_sscd_single[i][None, :], tune_geo[i], tune_tiles[i]]) for i in range(len(tuning_queries))]
         test_strat_c = [np.vstack([test_sscd_single[i][None, :], test_geo[i], test_tiles[i]]) for i in range(len(test_queries))]
         tune_neg_strat_c = [np.vstack([tune_neg_single[i][None, :], neg_geo[:10][i], neg_tiles[:10][i]]) for i in range(10)]
         test_neg_strat_c = [np.vstack([test_neg_single[i][None, :], neg_geo[10:][i], neg_tiles[10:][i]]) for i in range(len(test_negatives))]
@@ -867,7 +869,7 @@ def generate_markdown_report(data, transform_cases, out_path):
         ci_det = f"[{m['detection_ci95'][0]:.1f}%, {m['detection_ci95'][1]:.1f}%]"
         ci_blk = f"[{m['hard_block_ci95'][0]:.1f}%, {m['hard_block_ci95'][1]:.1f}%]"
         det_str = f"**{m['detection_rate_pct']:.2f}%** ({m['total_hits']}/{m['total_queries']}) {ci_det}"
-        blk_str = f"**{m['hard_block_rate_pct']:.2f}%** ({m['total_blocks']}/{m['total_queries']}) {ci_blk}"
+        blk_str = f"**{m['hard_block_rate_pct']:.2f}%** ({m.get('total_blocks', '?')}/{m['total_queries']}) {ci_blk}"
 
         sm = m['same_model_trials']
         sm_ci = f"[{sm['ci95'][0]:.1f}%, {sm['ci95'][1]:.1f}%]"
@@ -875,8 +877,9 @@ def generate_markdown_report(data, transform_cases, out_path):
         sm_blk = f"**{sm.get('false_block_rate_pct', 0.0):.1f}%** ({sm.get('false_blocks', 0)}/{sm['total']})"
 
         un = m['unrelated_controls']
-        un_ci = f"[{un['ci95'][0]:.1f}%, {un['ci95'][1]:.1f}%]"
-        un_fp = f"{un['false_positive_rate_pct']:.1f}% ({un['false_positives']}/5) {un_ci}"
+        un_ci95 = un.get('ci95', [0.0, 100.0])
+        un_ci = f"[{un_ci95[0]:.1f}%, {un_ci95[1]:.1f}%]"
+        un_fp = f"{un['false_positive_rate_pct']:.1f}% ({un['false_positives']}/{un.get('total', 5)}) {un_ci}"
 
         lat = f"{m['mean_latency_ms']:.1f} ms"
         idx_sz = f"{m['index_size_kb_10k']:.1f} KB"
