@@ -48,6 +48,10 @@ services:
       - CLIP_PRETRAINED=openai
       - FRAUD_HIGH_THRESHOLD=0.60
       - FRAUD_MEDIUM_THRESHOLD=0.30
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY}
+      - ML_ALLOWED_ORIGINS=${ML_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5000}
+      - ML_AUTH_REQUIRED=true
+      - NODE_ENV=production
     deploy:
       resources:
         limits:

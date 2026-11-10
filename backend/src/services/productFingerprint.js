@@ -271,6 +271,25 @@ const bestPairScore = (left, right, scoreFn) => {
   return best;
 };
 
+const compareMobileNetObjectCentric = (productA, productB) => {
+  const cnnCropsA = cropFieldVectors(productA, 'cropEmbedding');
+  const cnnCropsB = cropFieldVectors(productB, 'cropEmbedding');
+  const cropSimilarity = bestPairScore(cnnCropsA, cnnCropsB, cosineSimilarity);
+  const bothHaveCrops = cnnCropsA.length > 0 && cnnCropsB.length > 0;
+  const wholeSimilarity = bestPairScore(
+    validImageFeatures(productA).map((image) => image.features),
+    validImageFeatures(productB).map((image) => image.features),
+    cosineSimilarity
+  );
+
+  return {
+    bothHaveCrops,
+    cropSimilarity,
+    wholeSimilarity,
+    similarity: bothHaveCrops ? cropSimilarity : wholeSimilarity,
+  };
+};
+
 /**
  * Object-centric comparison of two listings.
  *
@@ -376,6 +395,7 @@ module.exports = {
   buildProductFingerprint,
   compareProductFingerprints,
   compareObjectCentric,
+  compareMobileNetObjectCentric,
   decideSameSellerMatch,
   decideCrossSellerMatch,
   validImageFeatures,

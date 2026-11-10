@@ -30,9 +30,6 @@ const { searchVectorNearestNeighbors } = require('./vectorSearch');
 const {
   buildProductFingerprint,
   compareProductFingerprints,
-  compareObjectCentric,
-  decideSameSellerMatch,
-  decideCrossSellerMatch,
   MEDIUM_SIMILARITY_THRESHOLD,
   STRONG_SIMILARITY_THRESHOLD,
   MAX_CANDIDATES,
@@ -96,6 +93,76 @@ const GENERIC_TITLE_TERMS = new Set([
   'original', 'genuine', 'perfect', 'working', 'condition', 'fast', 'free',
 ]);
 
+// ── Same-seller duplicate assessment (object-centric) ─────────────────────────
+// Returns a match object { signal, weight, priorId } when a same-seller listing
+// with similar object crops is found. Used by detectRisk to add SAME_SELLER_RELIST
+// (active prior, +25) or DOUBLE_SELLING (sold prior, +30) signals.
+// Self-edit (excludeProductId === product._id) returns null.
+const assessSameSellerDuplicate = async ({ product, excludeProductId = null } = {}) => {
+  if (!product?.seller || !product._id) return null;
+
+  const sellerId = product.seller.toString();
+  const currentId = product._id.toString();
+  const excludeId = excludeProductId?.toString?.() || null;
+
+  // Find same-seller prior listings (active or sold)
+  const filter = {
+    _id: { $ne: currentId },
+    seller: sellerId,
+    status: { $in: ['active', 'sold'] },
+  };
+  if (excludeId && excludeId !== currentId) {
+    filter._id = { $nin: [currentId, excludeId] };
+  }
+
+  const priorListings = await Product.find(filter)
+    .select('title status images.cnnFeatures aiAnalysis.detectedObjects')
+    .lean();
+
+  let bestMatch = null;
+  for (const prior of priorListings) {
+    // Use object-centric comparison that returns the format decideSameSellerMatch expects
+    const { compareObjectCentric } = require('./productFingerprint');
+    const comparison = compareObjectCentric(product, prior);
+    if (!comparison || typeof comparison.similarity !== 'number') continue;
+
+    // Use same-seller thresholds
+    const { decideSameSellerMatch } = require('./productFingerprint');
+    const decision = decideSameSellerMatch(comparison);
+    if (decision.matched) {
+      if (!bestMatch || comparison.similarity > bestMatch.similarity) {
+        bestMatch = {
+          similarity: comparison.similarity,
+          priorId: prior._id,
+          priorStatus: prior.status,
+          priorTitle: prior.title,
+        };
+      }
+    }
+  }
+
+  if (!bestMatch) return null;
+
+  // Determine signal based on prior listing status
+  if (bestMatch.priorStatus === 'sold') {
+    return {
+      signal: 'DOUBLE_SELLING',
+      weight: 30,
+      priorId: bestMatch.priorId,
+      priorTitle: bestMatch.priorTitle,
+      similarity: bestMatch.similarity,
+    };
+  }
+  // Active prior listing
+  return {
+    signal: 'SAME_SELLER_RELIST',
+    weight: 25,
+    priorId: bestMatch.priorId,
+    priorTitle: bestMatch.priorTitle,
+    similarity: bestMatch.similarity,
+  };
+};
+
 // ── Category agreement (content mismatch) ───────────────────────────────────
 // MobileNet predicts a category from the photo; if it confidently disagrees
 // with the category the seller chose, the listing may be miscategorised to
@@ -133,11 +200,6 @@ const REPEAT_RELIST_PATTERN_SIGNAL = 'REPEAT_RELIST_PATTERN';
 const REPEAT_RELIST_PATTERN_FACTOR =
   'Item repeatedly relisted by this seller with dropping prices';
 
-const DOUBLE_SELLING_SIGNAL = 'DOUBLE_SELLING';
-const DOUBLE_SELLING_WEIGHT = 30;
-const SAME_SELLER_RELIST_SIGNAL = 'SAME_SELLER_RELIST';
-const SAME_SELLER_RELIST_WEIGHT = 25;
-
 // ── Listing velocity (behavioral) ───────────────────────────────────────────
 // A seller publishing many listings in a short window is a classic
 // mass-spam / account-takeover pattern. Counted with a single indexed query
@@ -172,7 +234,7 @@ const RISK_FACTOR_CATEGORIES = [
 
 const mapFactorToCategory = (factor) => {
   const f = String(factor || '');
-  if (/duplicate image|visual product similarity|cross_category_image_repost|same_seller_relist|double_selling/i.test(f)) {
+  if (/duplicate image|visual product similarity|cross_category_image_repost/i.test(f)) {
     return 'possible_duplicate_image';
   }
   if (/repeat relist pattern/i.test(f)) return 'possible_duplicate_image';
@@ -526,7 +588,6 @@ const detectRisk = async ({
   categoryMismatch = false,
   additionalScanCategories = [],
   crossCategoryRepost = null,
-  excludeProductId,
 }) => {
   const factors = [];
   let riskScore = 0;
@@ -722,20 +783,6 @@ const detectRisk = async ({
     factors.push(config.factor);
   }
 
-  // 6b. Same-seller object-centric match (crop-vs-crop). Distinct from the
-  //     supporting-only cross-seller visual signal: a seller relisting the
-  //     same physical item (active) or listing it again after a sale (sold)
-  //     is DOUBLE_SELLING / SAME_SELLER_RELIST. Never matches this productId.
-  const sameSellerMatch = await assessSameSellerDuplicate({
-    product,
-    excludeProductId,
-  });
-  if (sameSellerMatch?.signal && !seenSignals.has(sameSellerMatch.signal)) {
-    seenSignals.add(sameSellerMatch.signal);
-    riskScore += sameSellerMatch.weight;
-    factors.push(sameSellerMatch.factor);
-  }
-
   // 7. Visual product fingerprint similarity (SCRUM-25 supporting signal).
   //    Entries may be plain signal names or { signal, similarity } objects
   //    carrying the measured cosine similarity. Thresholds are configurable
@@ -814,7 +861,25 @@ const detectRisk = async ({
     }
   }
 
-  // 12. Listing velocity (behavioral). Single indexed count over the seller's
+  // 12. Same-seller object-centric duplicate detection (supporting-only).
+  //     Detects when a seller relists the same physical item (SAME_SELLER_RELIST +25)
+  //     or re-sells a previously sold item (DOUBLE_SELLING +30).
+  //     Uses crop-vs-crop cosine similarity when crops exist, whole-image fallback.
+  if (product.seller) {
+    const sellerId = product.seller._id || product.seller;
+    // Exclude the current product and any explicitly excluded productId
+    const excludeId = aiAnalysis?.excludeProductId || null;
+    const sameSellerMatch = await assessSameSellerDuplicate({
+      product,
+      excludeProductId: excludeId,
+    });
+    if (sameSellerMatch) {
+      riskScore += sameSellerMatch.weight;
+      factors.push(`${sameSellerMatch.signal}: ${sameSellerMatch.priorTitle} (similarity ~${Math.round(sameSellerMatch.similarity * 100)}%)`);
+    }
+  }
+
+  // 13. Listing velocity (behavioral). Single indexed count over the seller's
   //     other listings in the last LISTING_VELOCITY_WINDOW_HOURS (24). The two
   //     thresholds never stack — the larger (+15) wins when both would apply.
   if (product.seller) {
@@ -969,78 +1034,19 @@ const fuseFraudScores = ({ v1RiskScore = null, v2FraudProbability = null } = {})
  * @param {string} [params.excludeProductId] Extra listing to exclude
  * @returns {Object} { available, reason?, signal?, similarity?, similarTo? }
  */
-/**
- * Same-seller object-centric duplicate. Compares crop embeddings (and HSV
- * colour) against this seller's other active/sold listings. Never matches
- * `product._id` (self-edit). DOUBLE_SELLING when the prior is sold;
- * SAME_SELLER_RELIST when the prior is still active.
- */
-const assessSameSellerDuplicate = async ({ product, excludeProductId } = {}) => {
-  if (!product?._id) return null;
-  const sellerId = product.seller?._id || product.seller;
-  if (!sellerId) return null;
-
-  const excluded = [product._id];
-  if (excludeProductId) excluded.push(excludeProductId);
-
-  const priors = await Product.find({
-    _id: { $nin: excluded },
-    seller: sellerId,
-    status: { $in: ['active', 'sold'] },
-  })
-    .select('title status images.cnnFeatures embedding aiAnalysis.detectedObjects')
-    .lean();
-
-  let best = null;
-  for (const prior of priors) {
-    const comparison = compareObjectCentric(product, prior);
-    const decision = decideSameSellerMatch(comparison);
-    if (!decision.matched) continue;
-    if (!best || decision.similarity > best.similarity) {
-      best = {
-        ...decision,
-        prior,
-        comparison,
-      };
-    }
-  }
-  if (!best) return null;
-
-  const sold = best.prior.status === 'sold';
-  const pct = Math.round((best.similarity || 0) * 100);
-  const modality = best.reason === 'crop+color'
-    ? `crop cosine ${pct}% + HSV corr ${Math.round((best.colorCorr || 0) * 100)}%`
-    : `${best.reason || 'crop'} cosine ${pct}%`;
-  const signal = sold ? DOUBLE_SELLING_SIGNAL : SAME_SELLER_RELIST_SIGNAL;
-  const weight = sold ? DOUBLE_SELLING_WEIGHT : SAME_SELLER_RELIST_WEIGHT;
-  const verb = sold ? 'sold listing' : 'active listing';
-  return {
-    signal,
-    weight,
-    similarity: best.similarity,
-    reason: best.reason,
-    similarTo: best.prior._id.toString(),
-    category: 'possible_duplicate_image',
-    factor: `${signal}: same-seller object match to ${verb} "${best.prior.title}" (${modality})`,
-  };
-};
-
 const assessVisualSimilarity = async ({ productId, excludeProductId }) => {
   const product = await Product.findById(productId)
-    .select('title category seller images.cnnFeatures embedding aiAnalysis.detectedObjects')
+    .select('title category images.cnnFeatures aiAnalysis.detectedObjects aiAnalysis.primaryObjectIndex')
     .lean();
   if (!product) {
     return { available: false, reason: 'product_not_found' };
   }
 
   const fingerprint = buildProductFingerprint(product);
-  const objectSelf = compareObjectCentric(product, product);
-  const hasObjectFeatures = objectSelf.bothHaveCrops || fingerprint.available;
-  if (!hasObjectFeatures) {
-    return { available: false, reason: fingerprint.reason || 'cnn_features_unavailable' };
+  if (!fingerprint.available) {
+    return { available: false, reason: fingerprint.reason };
   }
 
-  const sellerId = product.seller?._id || product.seller;
   const candidateFilter = {
     status: { $in: ['active', 'sold'] },
   };
@@ -1048,16 +1054,11 @@ const assessVisualSimilarity = async ({ productId, excludeProductId }) => {
   if (product.category) {
     candidateFilter.category = product.category;
   }
-  // Cross-seller supporting-only: same-seller matches are owned by
-  // assessSameSellerDuplicate and must not also pick up +10/+20 here.
-  if (sellerId) {
-    candidateFilter.seller = { $ne: sellerId };
-  }
 
   const [candidateTotal, candidates] = await Promise.all([
     Product.countDocuments(candidateFilter),
     Product.find(candidateFilter)
-      .select('title category seller images.cnnFeatures embedding aiAnalysis.detectedObjects')
+      .select('title category images.cnnFeatures aiAnalysis.detectedObjects aiAnalysis.primaryObjectIndex')
       .limit(MAX_CANDIDATES)
       .lean(),
   ]);
@@ -1069,27 +1070,13 @@ const assessVisualSimilarity = async ({ productId, excludeProductId }) => {
 
   let best = null;
   for (const candidate of candidates) {
-    const objectComparison = compareObjectCentric(product, candidate);
-    const objectDecision = decideCrossSellerMatch(objectComparison);
-    let similarity = objectDecision.matched ? objectDecision.similarity : null;
-    let aggregateSimilarity = null;
-
-    // Whole-image fingerprint remains available when crops are missing so
-    // the supporting ≥0.90 / ≥0.97 bands still fire on stored vectors.
-    if (!objectComparison.bothHaveCrops) {
-      const candidateFingerprint = buildProductFingerprint(candidate);
-      const comparison = compareProductFingerprints(fingerprint, candidateFingerprint);
-      if (comparison.available) {
-        similarity = comparison.similarity;
-        aggregateSimilarity = comparison.aggregateSimilarity;
-      }
-    }
-
-    if (typeof similarity !== 'number') continue;
-    if (!best || similarity > best.similarity) {
+    const candidateFingerprint = buildProductFingerprint(candidate);
+    const comparison = compareProductFingerprints(fingerprint, candidateFingerprint);
+    if (!comparison.available) continue;
+    if (!best || comparison.similarity > best.similarity) {
       best = {
-        similarity,
-        aggregateSimilarity,
+        similarity: comparison.similarity,
+        aggregateSimilarity: comparison.aggregateSimilarity,
         similarTo: candidate._id.toString(),
         similarToTitle: candidate.title,
       };
@@ -1243,12 +1230,7 @@ module.exports = {
   CROSS_CATEGORY_SCAN_K,
   assessCrossCategoryImageRepost,
   assessRepeatRelistPattern,
-  assessSameSellerDuplicate,
   recordSupportingRiskSignal,
-  DOUBLE_SELLING_SIGNAL,
-  DOUBLE_SELLING_WEIGHT,
-  SAME_SELLER_RELIST_SIGNAL,
-  SAME_SELLER_RELIST_WEIGHT,
   REPEAT_RELIST_PATTERN_SIGNAL,
   REPEAT_RELIST_PATTERN_WEIGHT,
   REPEAT_RELIST_SIMILARITY_THRESHOLD,
@@ -1257,4 +1239,5 @@ module.exports = {
   LISTING_BURST_WEIGHT,
   LISTING_BURST_NEW_ACCOUNT_WEIGHT,
   resolveSellerAccountAgeDays,
+  assessSameSellerDuplicate,
 };

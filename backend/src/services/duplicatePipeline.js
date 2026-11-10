@@ -47,11 +47,12 @@
 const Product = require('../models/Product');
 const { hammingDistance, isPHash, hashBuckets } = require('./imageHash');
 const {
-  compareObjectCentric,
+  compareMobileNetObjectCentric,
   MEDIUM_SIMILARITY_THRESHOLD,
   STRONG_SIMILARITY_THRESHOLD,
 } = require('./productFingerprint');
 const { normalizeText, charNgramJaccard } = require('./textSimilarity');
+const { searchVectorNearestNeighbors } = require('./vectorSearch');
 
 const envNum = (name, fallback) => {
   const parsed = Number(process.env[name]);
@@ -86,6 +87,9 @@ const PHYSICAL_ITEM_REVIEW_SCORE = envNum('PHYSICAL_ITEM_REVIEW_SCORE', 0.9);
 
 const DUPLICATE_SCAN_CAP = envNum('DUPLICATE_SCAN_CAP', 500);
 const PHYSICAL_SCAN_CAP = envNum('VISUAL_SCAN_CAP', 200);
+const CLIP_DUPLICATE_SIMILARITY_THRESHOLD = envNum('CLIP_DUPLICATE_SIMILARITY_THRESHOLD', 0.8310);
+const CLIP_DUPLICATE_SCAN_K = envNum('CLIP_DUPLICATE_SCAN_K', 50);
+const TEXT_DUPLICATE_SIMILARITY_THRESHOLD = envNum('TEXT_DUPLICATE_SIMILARITY_THRESHOLD', 0.85);
 
 const DECISION = { ALLOW: 'ALLOW', REVIEW: 'REVIEW', BLOCK: 'BLOCK' };
 
@@ -389,7 +393,7 @@ const retrieveDuplicateCandidates = async ({
   if (bucketValues.length > 0) {
     const rows = await model
       .find({ ...baseFilter, 'aiAnalysis.hashBuckets': { $in: bucketValues } })
-      .select('title seller category aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash aiAnalysis.hashVariants aiAnalysis.hashBuckets')
+      .select('title seller category images.url aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash aiAnalysis.hashVariants aiAnalysis.hashBuckets')
       .limit(cap)
       .lean();
     indexedHits.push(...rows);
@@ -402,7 +406,7 @@ const retrieveDuplicateCandidates = async ({
       ...baseFilter,
       $or: [{ 'aiAnalysis.hashBuckets': { $exists: false } }, { 'aiAnalysis.hashBuckets': { $size: 0 } }],
     })
-    .select('title seller category aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash aiAnalysis.hashVariants aiAnalysis.hashBuckets')
+    .select('title seller category images.url aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash aiAnalysis.hashVariants aiAnalysis.hashBuckets')
     .limit(cap)
     .lean();
 
@@ -433,6 +437,7 @@ const bestHashMatch = (probeVariants = [], candidates = []) => {
         candidateTitle: candidate.title,
         candidateSeller: candidate.seller,
         candidateCategory: candidate.category,
+        candidateImageUrl: candidate.images?.[0]?.url || '',
       };
     }
   }
@@ -516,6 +521,14 @@ const fuseDuplicateEvidence = ({
 
 const clamp01 = (value) =>
   Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+
+const hasMobileNetFeatures = (product) =>
+  (Array.isArray(product?.images) &&
+    product.images.some((image) => Array.isArray(image?.cnnFeatures) && image.cnnFeatures.length > 0)) ||
+  (Array.isArray(product?.aiAnalysis?.detectedObjects) &&
+    product.aiAnalysis.detectedObjects.some(
+      (object) => Array.isArray(object?.cropEmbedding) && object.cropEmbedding.length > 0
+    ));
 
 /**
  * Graded duplicate decision.
@@ -604,13 +617,13 @@ const findBestPhysicalMatch = async ({
 
   const candidates = await model
     .find(filter)
-    .select('title seller status category description images.cnnFeatures embedding aiAnalysis.detectedObjects aiAnalysis.imageHashes')
+    .select('title seller status category images.url images.cnnFeatures aiAnalysis.detectedObjects')
     .limit(cap)
     .lean();
 
   let best = null;
   for (const candidate of candidates) {
-    const comparison = compareObjectCentric(product, candidate);
+    const comparison = compareMobileNetObjectCentric(product, candidate);
     if (!comparison) continue;
     const similarity = comparison.similarity;
     if (typeof similarity !== 'number' || Number.isNaN(similarity)) continue;
@@ -619,6 +632,100 @@ const findBestPhysicalMatch = async ({
     }
   }
   return best;
+};
+
+const findBestClipMatch = async ({ product } = {}) => {
+  const embedding = product?.embedding;
+  if (!Array.isArray(embedding) || embedding.length !== 512) {
+    return { available: false, reason: 'clip_embedding_unavailable', match: null };
+  }
+
+  try {
+    const candidates = await searchVectorNearestNeighbors(embedding, {
+      limit: CLIP_DUPLICATE_SCAN_K,
+      status: ['active', 'sold', 'pendingReview'],
+      excludeId: product._id,
+      crossCategory: true,
+    });
+    const best = (candidates || []).reduce((current, candidate) => {
+      if (!Number.isFinite(candidate?.score)) return current;
+      return !current || candidate.score > current.score ? candidate : current;
+    }, null);
+    const similarity = best ? clamp01(best.score) : null;
+    return {
+      available: true,
+      threshold: CLIP_DUPLICATE_SIMILARITY_THRESHOLD,
+      similarity,
+      matched: similarity !== null && similarity >= CLIP_DUPLICATE_SIMILARITY_THRESHOLD,
+      match: best
+        ? {
+            productId: String(best._id),
+            title: best.title || '',
+            imageUrl: best.images?.[0]?.url || '',
+            similarity,
+          }
+        : null,
+    };
+  } catch (err) {
+    console.warn(`[duplicate] CLIP vector search unavailable for ${product?._id}:`, err.message);
+    return { available: false, reason: 'clip_vector_search_unavailable', match: null };
+  }
+};
+
+const findBestTextMatch = async ({ product, model = Product, cap = 200 } = {}) => {
+  const title = normalizeText(product?.title);
+  const description = normalizeText(product?.description);
+  if (!title && !description) {
+    return { available: false, reason: 'listing_text_unavailable', match: null };
+  }
+
+  const filter = {
+    _id: { $ne: product._id },
+    status: { $in: ['active', 'sold', 'pendingReview'] },
+  };
+  const category = product.category?._id || product.category;
+  if (category) filter.category = category;
+
+  const candidates = await model
+    .find(filter)
+    .select('title description seller category images.url')
+    .limit(cap)
+    .lean();
+
+  let best = null;
+  for (const candidate of candidates) {
+    const candidateTitle = normalizeText(candidate.title);
+    const candidateDescription = normalizeText(candidate.description);
+    const titleSimilarity = title && candidateTitle ? charNgramJaccard(title, candidateTitle) : null;
+    const descriptionSimilarity =
+      description && candidateDescription
+        ? charNgramJaccard(description, candidateDescription)
+        : null;
+    const similarity = Math.max(titleSimilarity ?? 0, descriptionSimilarity ?? 0);
+    if (!best || similarity > best.similarity) {
+      best = {
+        productId: String(candidate._id),
+        title: candidate.title || '',
+        imageUrl: candidate.images?.[0]?.url || '',
+        similarity,
+        titleSimilarity,
+        descriptionSimilarity,
+        exactTitle: !!title && title === candidateTitle,
+        sameSeller: sellerKeyOf(candidate.seller) === sellerKeyOf(product.seller),
+      };
+    }
+  }
+
+  return {
+    available: true,
+    threshold: TEXT_DUPLICATE_SIMILARITY_THRESHOLD,
+    match:
+      best && best.similarity >= TEXT_DUPLICATE_SIMILARITY_THRESHOLD
+        ? best
+        : best
+        ? { ...best, belowThreshold: true }
+        : null,
+  };
 };
 
 /**
@@ -644,36 +751,45 @@ const assessDuplicate = async ({
   const { results, retrieval } = await evaluateDuplicateGate({
     probeSets: [probeVariants],
     excludeProductId: product._id,
-    categories: product.category ? [product.category] : null,
+    categories: null,
     model,
   });
   const copyResult = results[0] || { best: null, imageCopyScore: 0 };
 
   // 2. Physical-item evidence — object-centric visual similarity.
-  let physicalItemScore = 0;
-  let bestPhysical = null;
-  try {
-    bestPhysical = await findBestPhysicalMatch({ product, excludeProductId, model });
-    physicalItemScore = bestPhysical ? clamp01(bestPhysical.similarity) : 0;
-  } catch (err) {
-    physicalItemScore = 0;
-  }
+  const [physicalResult, clipResult, textResult] = await Promise.all([
+    findBestPhysicalMatch({ product, excludeProductId, model }).catch((err) => {
+      console.warn(`[duplicate] MobileNet comparison failed for ${product._id}:`, err.message);
+      return null;
+    }),
+    findBestClipMatch({ product }),
+    findBestTextMatch({ product, model }).catch((err) => {
+      console.warn(`[duplicate] Text comparison failed for ${product._id}:`, err.message);
+      return { available: false, reason: 'text_comparison_unavailable', match: null };
+    }),
+  ]);
+  const bestPhysical = physicalResult;
+  const physicalItemScore = bestPhysical ? clamp01(bestPhysical.similarity) : 0;
 
   // 3. Non-visual evidence gathered around whichever match we found.
   const sellerKey = sellerKeyOf(product.seller);
   const physicalSellerKey = bestPhysical ? sellerKeyOf(bestPhysical.candidate?.seller) : null;
   const copySellerKey = copyResult.best ? sellerKeyOf(copyResult.best.candidateSeller) : null;
 
-  const description = normalizeText(product.description);
-  const candidateDescription = normalizeText(
-    bestPhysical?.candidate?.description || copyResult.best?.candidateTitle
+  const textCandidateId = textResult.match?.productId;
+  const textMatchIsQualified =
+    !!textResult.match &&
+    !textResult.match.belowThreshold &&
+    textResult.match.similarity >= TEXT_DUPLICATE_SIMILARITY_THRESHOLD;
+  const sameDescription = !!(
+    textMatchIsQualified &&
+    textResult.match.descriptionSimilarity !== null &&
+    textResult.match.descriptionSimilarity >= TEXT_DUPLICATE_SIMILARITY_THRESHOLD
   );
-  const sameDescription =
-    !!description && !!candidateDescription && (description === candidateDescription ||
-      charNgramJaccard(description, candidateDescription) >= 0.85);
 
   const sameSeller = (physicalSellerKey && physicalSellerKey === sellerKey) ||
-    (copySellerKey && copySellerKey === sellerKey);
+    (copySellerKey && copySellerKey === sellerKey) ||
+    (textMatchIsQualified && textResult.match.sameSeller);
 
   const sameModel = !!(
     bestPhysical &&
@@ -699,18 +815,59 @@ const assessDuplicate = async ({
       sameModel,
     },
   });
+  const clipMatched = clipResult.available && clipResult.matched;
+  const imageCopyPotential =
+    !!copyResult.best && copyResult.best.distance <= HASH_SIMILARITY_THRESHOLD;
+  const productionRuleMatched = imageCopyPotential || clipMatched;
+  const experimentalVisualEnsembleMatched =
+    imageCopyPotential &&
+    clipMatched &&
+    physicalItemScore >= MEDIUM_SIMILARITY_THRESHOLD;
+  const finalDecision =
+    decision.decision === DECISION.ALLOW && clipMatched ? DECISION.REVIEW : decision.decision;
+  const reasons = [...decision.reasons];
+  if (clipMatched) {
+    reasons.push(
+      `CLIP image similarity ${clipResult.similarity.toFixed(3)} reached the configured duplicate review threshold`
+    );
+  }
+  const currentAssessment = product.aiAnalysis?.duplicateAssessment || {};
+  const currentReviewStatus = currentAssessment.reviewStatus;
+  const reviewStatus =
+    ['confirmed_duplicate', 'not_duplicate'].includes(currentReviewStatus)
+      ? currentReviewStatus
+      : finalDecision === DECISION.ALLOW
+      ? 'not_required'
+      : 'pending';
 
   return {
-    decision: decision.decision,
+    decision: finalDecision,
     imageCopyScore: decision.imageCopyScore,
     physicalItemScore: decision.physicalItemScore,
     evidence: decision.evidence,
     corroborated: decision.corroborated,
-    reasons: decision.reasons,
+    reasons,
+    clipSimilarity: clipResult.similarity ?? null,
+    clipMatch: clipResult.match,
+    textSimilarity: textMatchIsQualified ? textResult.match.similarity : null,
+    textMatch: textResult.match,
+    reviewStatus,
+    reviewedAt: currentAssessment.reviewedAt || null,
+    reviewedBy: currentAssessment.reviewedBy || null,
+    reviewNote: currentAssessment.reviewNote || '',
+    productionRuleMatched,
+    experimentalVisualEnsembleMatched,
+    layerAvailability: {
+      pHash: probeVariants.some((variant) => isPHash(variant.value)),
+      mobileNetV2: hasMobileNetFeatures(product),
+      clip: !!clipResult.available,
+      text: !!textResult.available,
+    },
     imageCopy: copyResult.best
       ? {
           productId: copyResult.best.candidateId ? String(copyResult.best.candidateId) : null,
           title: copyResult.best.candidateTitle || '',
+          imageUrl: copyResult.best.candidateImageUrl || '',
           distance: copyResult.best.distance,
           relationship: copyResult.best.relationship,
         }
@@ -719,6 +876,7 @@ const assessDuplicate = async ({
       ? {
           productId: String(bestPhysical.candidate._id),
           title: bestPhysical.candidate.title,
+          imageUrl: bestPhysical.candidate.images?.[0]?.url || '',
           similarity: bestPhysical.similarity,
         }
       : null,
@@ -728,6 +886,8 @@ const assessDuplicate = async ({
       imageCopyReviewScore: IMAGE_COPY_REVIEW_SCORE,
       physicalItemBlockScore: PHYSICAL_ITEM_BLOCK_SCORE,
       physicalItemReviewScore: PHYSICAL_ITEM_REVIEW_SCORE,
+      clipSimilarity: CLIP_DUPLICATE_SIMILARITY_THRESHOLD,
+      textSimilarity: TEXT_DUPLICATE_SIMILARITY_THRESHOLD,
     },
     assessedAt: new Date(),
   };
@@ -756,6 +916,8 @@ module.exports = {
   fuseDuplicateEvidence,
   decideDuplicate,
   findBestPhysicalMatch,
+  findBestClipMatch,
+  findBestTextMatch,
   assessDuplicate,
   // Configuration (read-only surface for tests / documentation).
   HASH_SIMILARITY_THRESHOLD,
@@ -769,4 +931,7 @@ module.exports = {
   PHYSICAL_ITEM_REVIEW_SCORE,
   MEDIUM_SIMILARITY_THRESHOLD,
   STRONG_SIMILARITY_THRESHOLD,
+  CLIP_DUPLICATE_SIMILARITY_THRESHOLD,
+  CLIP_DUPLICATE_SCAN_K,
+  TEXT_DUPLICATE_SIMILARITY_THRESHOLD,
 };

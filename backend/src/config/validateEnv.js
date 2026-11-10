@@ -20,7 +20,6 @@ const OPTIONAL_WITH_DEFAULTS = {
   JWT_REFRESH_EXPIRE: '7d',
   REDIS_URL: 'redis://localhost:6379',
   ML_SERVICE_URL: 'http://localhost:8000',
-  ML_BLEND_WEIGHT: '0.7',
   HASH_SIMILARITY_THRESHOLD: '12',
   // SCRUM-30 — graded duplicate decisions. `block`/`review` are pHash hamming
   // distances: at/below block a pair is an image copy (BLOCK), between block
@@ -42,6 +41,9 @@ const OPTIONAL_WITH_DEFAULTS = {
   SAME_SELLER_COLOR_CORR: '0.85',
   DUPLICATE_SCAN_CAP: '500',
   VISUAL_SCAN_CAP: '200',
+  CLIP_DUPLICATE_SIMILARITY_THRESHOLD: '0.8310',
+  CLIP_DUPLICATE_SCAN_K: '50',
+  TEXT_DUPLICATE_SIMILARITY_THRESHOLD: '0.85',
   OBJECT_DETECTION_MIN_SCORE: '0.5',
   OBJECT_DETECTION_IOU_THRESHOLD: '0.6',
   OBJECT_DETECTION_MAX_OBJECTS: '8',

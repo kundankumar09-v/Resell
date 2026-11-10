@@ -69,6 +69,7 @@ async function searchVectorNearestNeighbors(queryVector, options = {}) {
     crossCategory = false,
   } = options;
   const useCategory = !crossCategory && !!category;
+  const statuses = Array.isArray(status) ? status.filter(Boolean) : status ? [status] : [];
 
   if (!Array.isArray(queryVector) || queryVector.length === 0) {
     return [];
@@ -86,7 +87,11 @@ async function searchVectorNearestNeighbors(queryVector, options = {}) {
           limit,
           filter: {
             ...(useCategory ? { category: { $eq: category } } : {}),
-            ...(status ? { status: { $eq: status } } : {}),
+            ...(statuses.length === 1
+              ? { status: { $eq: statuses[0] } }
+              : statuses.length > 1
+              ? { status: { $in: statuses } }
+              : {}),
           },
         },
       },
@@ -123,7 +128,8 @@ async function searchVectorNearestNeighbors(queryVector, options = {}) {
   const filter = {
     embedding: { $exists: true, $ne: [] },
   };
-  if (status) filter.status = status;
+  if (statuses.length === 1) filter.status = statuses[0];
+  else if (statuses.length > 1) filter.status = { $in: statuses };
   if (useCategory) filter.category = category;
   if (excludeId) filter._id = { $ne: excludeId };
 

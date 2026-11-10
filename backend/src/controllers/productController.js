@@ -23,7 +23,7 @@ const {
 } = require('../services/duplicatePipeline');
 const computerVision = require('../services/computerVision');
 const SHARED_LIMITS = require('../constants');
-const { calculateRecommendedPrice } = require('../services/priceRecommendation');
+const { buildPriceRecommendation } = require('./pricingController');
 const { detectRisk, assessCategoryAgreement } = require('../services/fraudDetection');
 const {
   verifyOwnershipForListing,
@@ -154,11 +154,12 @@ const getProduct = async (req, res, next) => {
     // Increment views (best-effort)
     if (!isOwner) {
       Product.updateOne({ _id: product._id }, { $inc: { views: 1 } }).catch(() => {});
-      // Internal fraud/moderation scores are never exposed to buyers or
-      // anonymous viewers — only the owner (and admins) see the listing's
-      // own risk assessment. The bundle-photo note is likewise admin/owner-only.
+      // Internal fraud/moderation and duplicate-match details are never
+      // exposed to buyers or anonymous viewers. The bundle-photo note is
+      // likewise admin/owner-only.
       if (product.aiAnalysis && req.user?.role !== 'admin') {
         product.aiAnalysis.riskAssessment = undefined;
+        product.aiAnalysis.duplicateAssessment = undefined;
         product.aiAnalysis.bundleNote = undefined;
       }
     }
@@ -354,6 +355,17 @@ const uploadImages = async (req, res, next) => {
         rotationHashes: r.rotationHashes,
         vflipHash: r.vflipHash,
       })),
+      duplicateCheck: {
+        status: review.length > 0 ? 'potential_duplicate' : 'no_potential_duplicate',
+        matches: review.map(({ best }) => ({
+          productId: best.candidateId,
+          title: best.candidateTitle,
+          imageUrl: best.candidateImageUrl || '',
+          hammingDistance: best.distance,
+          relationship: best.relationship,
+          similarity: Math.max(0, 1 - best.distance / 64),
+        })),
+      },
       analysis: {
         conditionScore: avgCondition !== null ? Math.round(avgCondition) : null,
         damageScore: avgDamage !== null ? Math.round(avgDamage) : null,
@@ -518,17 +530,42 @@ const createProduct = async (req, res, next) => {
     const resolvedImages = images.map((img) => {
       const record = img?.publicId ? recordByPublicId.get(img.publicId) : null;
       if (record && record.hash) {
+        // Server-side authority: always use server-computed hashes from ImageUploadRecord
+        // Never trust client-echoed values
         return {
           ...img,
           hash: record.hash,
           mirrorHash: record.mirrorHash || null,
           rotationHashes: record.rotationHashes || [],
           vflipHash: record.vflipHash || '',
+          // Flag if client tried to override with different values
+          _hashOverride: img.hash && img.hash !== record.hash,
         };
       }
-      if (img?.hash || img?.mirrorHash) hashesUnverified = true;
+      // No server-side record - this image was not uploaded through the verified upload pipeline
+      // Allow legacy images (no publicId or existing perceptualHash) with unverified flag
+      if (img.publicId) {
+        // New image without server-side hash authority - use client hashes but mark unverified
+        if (img.hash || img.mirrorHash) {
+          hashesUnverified = true;
+          // Keep client hashes but mark them unverified
+          return {
+            ...img,
+            _hashUnverified: true,
+          };
+        }
+        return img;
+      }
+      // Legacy image without publicId - only accept if it has existing perceptualHash from previous listing
+      if (img.hash || img.mirrorHash) {
+        hashesUnverified = true;
+      }
       return img;
     });
+
+    // Track hashesUnverified state for fraud engine weighting
+    // Don't block creation - just flag for risk scoring
+    // Legacy migrations and offline uploads are supported with reduced confidence
 
     // NOTE: creation deliberately does NOT hard-block duplicate hashes. The
     // hard 409 gate lives at upload-images (where the raw image bytes are
@@ -686,6 +723,7 @@ const createProduct = async (req, res, next) => {
         description,
         price,
         originalPrice: originalPrice || 0,
+        currencyCode: currencyCode ? String(currencyCode).toUpperCase() : 'USD',
         category,
         brand: brand || '',
         model: model || '',
@@ -865,6 +903,7 @@ const enqueueReanalysis = async (product) => {
         description: product.description,
         price: product.price,
         originalPrice: product.originalPrice,
+        currencyCode: product.currencyCode || 'USD',
         category: product.category,
         brand: product.brand,
         model: product.model,
@@ -1147,6 +1186,7 @@ const updateProduct = async (req, res, next) => {
         description: product.description,
         price: product.price,
         originalPrice: product.originalPrice,
+        currencyCode: product.currencyCode || 'USD',
         category: product.category,
         brand: product.brand,
         model: product.model,
@@ -1520,76 +1560,18 @@ const getProductReviews = async (req, res, next) => {
 
 const suggestPrice = async (req, res, next) => {
   try {
-    const { category, condition, brand, originalPrice, yearsUsed, imageUrl } = req.query;
-
-    // Build comparable listings query — active + sold in the same category
-    const comparableFilter = { status: { $in: ['active', 'sold'] } };
-    if (category) comparableFilter.category = category;
-
-    const comparables = await Product.find(comparableFilter)
-      .select('price condition brand originalPrice yearsUsed embedding createdAt')
-      .sort({ createdAt: -1 })
-      .limit(100);
-
-    const result = await calculateRecommendedPrice({
-      category,
-      brand: brand || undefined,
-      originalPrice: Number(originalPrice) || 0,
-      yearsUsed: Number(yearsUsed) || 0,
-      condition: condition || 'good',
-      comparableListings: comparables,
-    });
-
-    let finalSuggested = result.recommendedPrice;
-    let finalRange = { min: result.minPrice, max: result.maxPrice, p25: result.minPrice, p75: result.maxPrice };
-    let finalConfidence = result.confidence;
-    let finalSource = result.source;
-    let finalExplanation = result.explanation;
-    let finalFactors = result.factors;
-
-    // Attempt ML microservice price estimation
-    try {
-      const mlClient = require('../services/mlClient');
-      const mlResult = await mlClient.estimatePrice({
-        listing: {
-          category,
-          condition: condition || 'good',
-          brand: brand || '',
-          originalPrice: Number(originalPrice) || 0,
-          yearsUsed: Number(yearsUsed) || 0,
-        },
-        imageUrl: imageUrl || null,
-        comparables: comparables.map((c) => ({
-          id: c._id.toString(),
-          price: c.price,
-          originalPrice: c.originalPrice,
-          condition: c.condition,
-          category: c.category?.toString(),
-          embedding: c.embedding || [],
-        })),
-      });
-
-      if (mlResult && mlResult.suggestedPrice) {
-        finalSuggested = mlResult.suggestedPrice;
-        finalRange = mlResult.priceRange || finalRange;
-        finalConfidence = mlResult.confidence || finalConfidence;
-        finalSource = mlResult.source || 'ml-service';
-        finalExplanation = mlResult.explanation || finalExplanation;
-        finalFactors = mlResult.factors || finalFactors;
-      }
-    } catch (err) {
-      console.warn('[SuggestPrice] ML estimation warning:', err.message);
-    }
+    const result = await buildPriceRecommendation(req.query);
 
     res.json({
       success: true,
-      suggestedPrice: finalSuggested,
-      priceRange: finalRange,
-      confidence: finalConfidence,
-      comparableCount: comparables.length,
-      explanation: finalExplanation,
-      factors: finalFactors,
-      source: finalSource,
+      suggestedPrice: result.recommendedPrice,
+      priceRange: { min: result.minPrice, max: result.maxPrice, p25: result.minPrice, p75: result.maxPrice },
+      confidence: result.confidence,
+      comparableCount: result.breakdown?.comparableCount || 0,
+      explanation: result.explanation,
+      factors: result.factors,
+      breakdown: result.breakdown,
+      source: result.source,
     });
   } catch (err) {
     next(err);

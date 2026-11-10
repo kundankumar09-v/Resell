@@ -93,4 +93,7 @@ module.exports = {
   charNgrams,
   charNgramJaccard,
   cosineSimilarity,
+  normalizeProductText: normalizeText,
+  generateCharacterNGrams: charNgrams,
+  calculateJaccardSimilarity: charNgramJaccard,
 };

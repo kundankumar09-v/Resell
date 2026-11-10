@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion';
 import { TrendingUp, Shield, AlertTriangle, Sparkles, Check, Info } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { getRiskColor, cn } from '../../utils/format';
 import useFormatPrice from '../../hooks/useFormatPrice';
 
@@ -65,12 +66,44 @@ export default function AIAnalysisPanel({ aiAnalysis, currencyCode }) {
 
   if (!aiAnalysis) return null;
   const rec = aiAnalysis.priceRecommendation;
+  const duplicate = aiAnalysis.duplicateAssessment?.assessedAt
+    ? aiAnalysis.duplicateAssessment
+    : null;
   const risk = aiAnalysis.riskAssessment;
   const conditionAvailable = conditionEvidenceAvailable(aiAnalysis);
   const damageAvailable =
     aiAnalysis?.visualAnalysisAvailable === true ||
     (typeof aiAnalysis?.damageScore === 'number' && aiAnalysis.damageScore > 0);
   const classification = aiAnalysis.classification;
+  const clipThreshold = duplicate?.thresholds?.clipSimilarity ?? 0.831;
+  const mobileNetThreshold = duplicate?.thresholds?.physicalItemReviewScore ?? 0.9;
+  const duplicateStatus =
+    duplicate?.reviewStatus === 'confirmed_duplicate'
+      ? 'Confirmed duplicate'
+      : duplicate?.reviewStatus === 'pending'
+      ? 'Requires manual review'
+      : duplicate?.reviewStatus === 'not_duplicate'
+      ? 'No potential duplicate detected (reviewed)'
+      : ['REVIEW', 'BLOCK'].includes(duplicate?.decision)
+      ? 'Potential duplicate detected'
+      : 'No potential duplicate detected';
+  const imageCopyReviewed =
+    !!duplicate?.imageCopy &&
+    (duplicate.imageCopyScore || 0) >= (duplicate.thresholds?.imageCopyReviewScore ?? 0.75);
+  const duplicateMatches = [
+    imageCopyReviewed
+      ? { ...duplicate.imageCopy, method: 'pHash', similarity: 1 - duplicate.imageCopy.distance / 64 }
+      : null,
+    duplicate?.clipSimilarity >= clipThreshold && duplicate.clipMatch
+      ? { ...duplicate.clipMatch, method: 'CLIP' }
+      : null,
+    duplicate?.physicalItemScore >= mobileNetThreshold && duplicate.physicalItem
+      ? { ...duplicate.physicalItem, method: 'MobileNetV2' }
+      : null,
+    duplicate?.textSimilarity !== null && duplicate?.textSimilarity !== undefined && duplicate.textMatch
+      ? { ...duplicate.textMatch, method: 'Text' }
+      : null,
+  ].filter((match) => match?.productId);
 
   return (
     <motion.div
@@ -130,7 +163,98 @@ export default function AIAnalysisPanel({ aiAnalysis, currencyCode }) {
               ))}
             </ul>
           )}
+          {rec.breakdown && (
+            <div className="mt-3 pt-3 border-t border-brand-100 text-xs text-slate-600 space-y-1">
+              <p>{rec.explanation}</p>
+              <p>
+                Original: {formatPrice(rec.breakdown.originalPrice || 0)} · Depreciation:{' '}
+                {Math.round((rec.breakdown.annualDepreciationRate || 0) * 100)}%/year for{' '}
+                {rec.breakdown.yearsUsed || 0} year(s)
+              </p>
+              <p>
+                Brand {rec.breakdown.brandMultiplier?.toFixed?.(2) || '1.00'}× · Condition{' '}
+                {rec.breakdown.conditionMultiplier?.toFixed?.(2) || '1.00'}× · Comparable listings:{' '}
+                {rec.breakdown.comparableCount || 0}
+              </p>
+            </div>
+          )}
         </div>
+      )}
+
+      {duplicate && (
+        <section className="p-4 rounded-xl bg-slate-50 border border-slate-200" aria-label="Duplicate assessment">
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div>
+              <h4 className="text-sm font-semibold text-slate-800">Duplicate detection</h4>
+              <p className="text-[11px] text-slate-500">
+                Similarity is evidence for review, not proof of fraud.
+              </p>
+            </div>
+            <span
+              className={cn(
+                'badge whitespace-nowrap',
+                duplicate.reviewStatus === 'confirmed_duplicate'
+                  ? 'bg-red-100 text-red-700'
+                  : duplicate.reviewStatus === 'pending' || ['REVIEW', 'BLOCK'].includes(duplicate.decision)
+                  ? 'bg-amber-100 text-amber-700'
+                  : 'bg-emerald-100 text-emerald-700'
+              )}
+            >
+              {duplicateStatus}
+            </span>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-2 text-xs">
+            <div>
+              pHash: {imageCopyReviewed
+                ? `${duplicate.imageCopy.distance} bits from match`
+                : 'No match'}
+            </div>
+            <div>
+              MobileNetV2: {duplicate.layerAvailability?.mobileNetV2
+                ? `${Math.round((duplicate.physicalItemScore || 0) * 100)}% similarity`
+                : 'Unavailable'}
+            </div>
+            <div>
+              CLIP: {duplicate.layerAvailability?.clip
+                ? duplicate.clipSimilarity == null
+                  ? 'No candidate match'
+                  : `${Math.round(duplicate.clipSimilarity * 100)}% similarity`
+                : 'Unavailable'}
+            </div>
+            <div>
+              Text: {duplicate.layerAvailability?.text
+                ? duplicate.textSimilarity == null
+                  ? 'No threshold match'
+                  : `${Math.round(duplicate.textSimilarity * 100)}% similarity`
+                : 'Unavailable'}
+            </div>
+          </div>
+          {duplicateMatches.length > 0 && (
+            <div className="mt-3 space-y-2">
+              <p className="text-xs font-medium text-slate-700">Potentially matching listings</p>
+              {duplicateMatches.map((match, index) => (
+                <Link
+                  key={`${match.productId}-${match.method}-${index}`}
+                  to={`/product/${match.productId}`}
+                  className="flex items-center gap-2 rounded-lg bg-white p-2 hover:bg-slate-100"
+                >
+                  {match.imageUrl ? (
+                    <img src={match.imageUrl} alt="" className="w-10 h-10 rounded object-cover" />
+                  ) : (
+                    <div className="w-10 h-10 rounded bg-slate-200" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-xs text-slate-700">{match.title}</span>
+                  <span className="text-[10px] text-slate-500">{match.method}</span>
+                </Link>
+              ))}
+            </div>
+          )}
+          {duplicate.reasons?.length > 0 && (
+            <ul className="mt-3 space-y-1 text-[11px] text-slate-500">
+              {duplicate.reasons.map((reason, index) => <li key={index}>{reason}</li>)}
+            </ul>
+          )}
+        </section>
       )}
 
       {/* Classification — its own confidence, clearly low when evidence is

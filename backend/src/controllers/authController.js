@@ -13,8 +13,9 @@ const AppError = require('../utils/AppError');
 
 // Expiry (ms epoch) of a freshly signed refresh token, mirrored into its DB
 // row so the record and the JWT agree on lifetime (default 7d).
+// Uses verifyToken to ensure signature validation before trusting exp claim.
 const refreshTokenExpiryMs = (token) => {
-  const decoded = jwt.decode(token);
+  const decoded = verifyToken(token);
   if (decoded && Number.isFinite(decoded.exp)) return decoded.exp * 1000;
   return Date.now() + 7 * 24 * 60 * 60 * 1000;
 };

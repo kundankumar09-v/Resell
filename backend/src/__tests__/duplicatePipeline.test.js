@@ -39,6 +39,7 @@ const {
   PHYSICAL_ITEM_BLOCK_SCORE,
   PHYSICAL_ITEM_REVIEW_SCORE,
 } = require('../services/duplicatePipeline');
+const { compareMobileNetObjectCentric } = require('../services/productFingerprint');
 
 const {
   hammingDistance,
@@ -157,6 +158,36 @@ const fullImage = () => ({
   mirrorHash: '1111111111111111',
   rotationHashes: ['2222222222222222', '3333333333333333', '4444444444444444'],
   vflipHash: '5555555555555555',
+});
+
+describe('MobileNet duplicate evidence isolation', () => {
+  it('does not use CLIP embeddings as MobileNet physical-item evidence', () => {
+    const result = compareMobileNetObjectCentric(
+      {
+        images: [{ cnnFeatures: [1, 0] }],
+        embedding: [1, 0],
+        aiAnalysis: { detectedObjects: [{ cropEmbedding: [1, 0], clipCropEmbedding: [1, 0] }] },
+      },
+      {
+        images: [{ cnnFeatures: [0, 1] }],
+        embedding: [1, 0],
+        aiAnalysis: { detectedObjects: [{ cropEmbedding: [0, 1], clipCropEmbedding: [1, 0] }] },
+      }
+    );
+
+    expect(result.similarity).toBe(0);
+    expect(result.cropSimilarity).toBe(0);
+  });
+
+  it('falls back to whole-image MobileNet features when both listings do not have crops', () => {
+    const result = compareMobileNetObjectCentric(
+      { images: [{ cnnFeatures: [1, 0] }] },
+      { images: [{ cnnFeatures: [1, 0] }], aiAnalysis: { detectedObjects: [] } }
+    );
+
+    expect(result.bothHaveCrops).toBe(false);
+    expect(result.similarity).toBe(1);
+  });
 });
 
 // ── 1. Hash type separation ─────────────────────────────────────────────────

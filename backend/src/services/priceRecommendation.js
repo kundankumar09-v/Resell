@@ -86,6 +86,62 @@ const trimIQR = (sortedAsc) => {
   return sortedAsc.filter((v) => v >= lo && v <= hi);
 };
 
+const comparableCategory = (value) => {
+  if (!value) return '';
+  return String(typeof value === 'object' ? value._id || value.name || value : value).toLowerCase();
+};
+
+const normalizedBrand = (value) => String(value || '').trim().toLowerCase();
+
+const normalizedSpecifications = (specifications) => {
+  const entries = Array.isArray(specifications) ? specifications : [];
+  return new Map(
+    entries
+      .filter((entry) => entry?.key && entry?.value)
+      .map((entry) => [String(entry.key).trim().toLowerCase(), String(entry.value).trim().toLowerCase()])
+  );
+};
+
+const filterComparableListings = ({
+  comparableListings = [],
+  category,
+  brand,
+  specifications = [],
+  currencyCode,
+} = {}) => {
+  const requestedCategory = comparableCategory(category);
+  const requestedBrand = normalizedBrand(brand);
+  const requestedSpecs = normalizedSpecifications(specifications);
+  const requestedCurrency = String(currencyCode || '').trim().toUpperCase();
+
+  return (Array.isArray(comparableListings) ? comparableListings : []).filter((listing) => {
+    const price = Number(listing?.price);
+    if (!Number.isFinite(price) || price <= 0) return false;
+
+    const listingCategory = comparableCategory(listing.category);
+    if (requestedCategory && listingCategory && requestedCategory !== listingCategory) return false;
+
+    const listingBrand = normalizedBrand(listing.brand);
+    if (requestedBrand && listingBrand && requestedBrand !== listingBrand) return false;
+
+    const listingCurrency = String(listing.currencyCode || '').trim().toUpperCase();
+    if (requestedCurrency && requestedCurrency !== listingCurrency) return false;
+
+    const listingSpecs = normalizedSpecifications(listing.specifications);
+    for (const [key, value] of requestedSpecs) {
+      if (listingSpecs.has(key) && listingSpecs.get(key) !== value) return false;
+    }
+
+    return true;
+  });
+};
+
+const validScore = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? clamp(parsed, 0, 100) : null;
+};
+
 /**
  * Calculate recommended price.
  */
@@ -99,6 +155,7 @@ const calculateRecommendedPrice = async ({
   cvConditionScore = null,
   damageScore = null,
   specifications = [],
+  currencyCode = null,
   comparableListings = [],
 }) => {
   const factors = [];
@@ -106,22 +163,55 @@ const calculateRecommendedPrice = async ({
   let source = 'heuristic';
 
   const categoryName = typeof category === 'object' ? category?.name : category;
-  const original = Number(originalPrice) || 0;
-  const years = Math.max(0, Number(yearsUsed) || 0);
+  const parsedOriginal = Number(originalPrice);
+  const original = Number.isFinite(parsedOriginal) && parsedOriginal > 0 ? parsedOriginal : 0;
+  const parsedYears = Number(yearsUsed);
+  const years = Number.isFinite(parsedYears) ? Math.max(0, parsedYears) : 0;
   const specsArr = Array.isArray(specifications) ? specifications : [];
+  const relevantComparables = filterComparableListings({
+    comparableListings,
+    category,
+    brand,
+    specifications: specsArr,
+    currencyCode,
+  });
+  const priceValues = relevantComparables
+    .map((listing) => Number(listing.price))
+    .sort((a, b) => a - b);
+  const robustPrices = trimIQR(priceValues);
+  const basePrices = robustPrices.length > 0 ? robustPrices : priceValues;
+  const sameConditionListings = relevantComparables.filter(
+    (listing) => String(listing.condition || '').toLowerCase() === String(condition || '').toLowerCase()
+  );
+  const sameConditionRawPrices = sameConditionListings
+    .map((listing) => Number(listing.price))
+    .sort((a, b) => a - b);
+  const sameConditionTrimmed = trimIQR(sameConditionRawPrices);
+  const sameConditionPrices =
+    sameConditionTrimmed.length > 0 ? sameConditionTrimmed : sameConditionRawPrices;
 
   let recommendedPrice = 0;
+  let depRate = 0;
+  let depreciatedPrice = 0;
+  let cm = conditionMultiplier(condition);
+  let bm = brandMultiplier(brand);
+  let cvFactor = null;
+  let cleanDamageScore = validScore(damageScore);
+  let damageFactor = null;
+  let specFactor = 1;
+  let comparableMedian = null;
+  let sameConditionMedian = null;
 
   if (original > 0) {
     // Depreciation-based estimate
-    const depRate = depreciationForCategory(categoryName);
+    depRate = depreciationForCategory(categoryName);
     let depreciated = original * Math.pow(1 - depRate, years);
+    depreciatedPrice = depreciated;
 
     // Apply brand premium
-    depreciated *= brandMultiplier(brand);
+    depreciated *= bm;
 
     // Apply condition multiplier
-    const cm = conditionMultiplier(condition);
     depreciated *= cm;
 
     factors.push(
@@ -129,80 +219,72 @@ const calculateRecommendedPrice = async ({
         0
       )}% annual depreciation over ${years} year(s)`
     );
-    factors.push(`Brand factor: ${brandMultiplier(brand).toFixed(2)}x for ${brand || 'unknown'}`);
+    factors.push(`Brand factor: ${bm.toFixed(2)}x for ${brand || 'unknown'}`);
     factors.push(`Condition factor: ${cm.toFixed(2)}x for "${condition}" condition`);
 
     recommendedPrice = depreciated;
     confidence += 0.2;
-  } else if (comparableListings.length > 0) {
+  } else if (basePrices.length > 0) {
     // No original price; use median of comparables (with IQR outlier removal)
-    const rawPrices = comparableListings
-      .map((p) => Number(p.price) || 0)
-      .filter((p) => p > 0)
-      .sort((a, b) => a - b);
-
-    const trimmed = trimIQR(rawPrices);
-    const prices = trimmed.length >= 2 ? trimmed : rawPrices;
-    const outlierCount = rawPrices.length - prices.length;
-
-    if (prices.length > 0) {
-      const median = prices[Math.floor(prices.length / 2)];
-      recommendedPrice = median * conditionMultiplier(condition);
-      const outlierNote = outlierCount > 0 ? ` (${outlierCount} outlier(s) removed)` : '';
-      factors.push(`Median of ${prices.length} comparable listings${outlierNote} used as base`);
-    }
+    const baseListings = sameConditionPrices.length > 0 ? sameConditionPrices : basePrices;
+    const median = baseListings[Math.floor(baseListings.length / 2)];
+    comparableMedian = median;
+    recommendedPrice =
+      sameConditionPrices.length > 0 ? median : median * conditionMultiplier(condition);
+    const outlierCount = priceValues.length - basePrices.length;
+    const outlierNote = outlierCount > 0 ? ` (${outlierCount} outlier(s) removed)` : '';
+    factors.push(
+      `Upper median of ${baseListings.length} relevant comparable listings${outlierNote} used as base`
+    );
     confidence += 0.1;
   }
 
   // Adjust using CV condition score if available
-  if (cvConditionScore !== null && cvConditionScore !== undefined) {
-    const cvFactor = (cvConditionScore / 100) * 0.4 + 0.6; // map 0..100 to 0.6..1.0
+  const cleanConditionScore = validScore(cvConditionScore);
+  if (cleanConditionScore !== null) {
+    cvFactor = (cleanConditionScore / 100) * 0.4 + 0.6; // map 0..100 to 0.6..1.0
     recommendedPrice *= cvFactor;
-    factors.push(`CV condition score ${cvConditionScore}/100 adjusted price by factor ${cvFactor.toFixed(2)}x`);
+    factors.push(`CV condition score ${cleanConditionScore}/100 adjusted price by factor ${cvFactor.toFixed(2)}x`);
     confidence += 0.1;
   }
 
   // Damage penalty
-  if (damageScore !== null && damageScore !== undefined && damageScore > 0) {
-    const damageFactor = Math.max(0.7, 1 - damageScore / 250);
+  if (cleanDamageScore !== null && cleanDamageScore > 0) {
+    damageFactor = Math.max(0.7, 1 - cleanDamageScore / 250);
     recommendedPrice *= damageFactor;
-    factors.push(`Damage score ${damageScore}/100 reduced price by factor ${damageFactor.toFixed(2)}x`);
+    factors.push(`Damage score ${cleanDamageScore}/100 reduced price by factor ${damageFactor.toFixed(2)}x`);
     confidence += 0.05;
   }
 
   // Specification boost (premium specs add value)
-  if (specsArr.length > 0) {
-    const specText = specsArr.map((s) => `${s.key}:${s.value}`).join(' ').toLowerCase();
+  if (specsArr.length > 0 || model) {
+    const specText = [
+      model || '',
+      ...specsArr.map((s) => `${s.key || ''}:${s.value || ''}`),
+    ].join(' ').toLowerCase();
     const hasPremiumSpecs =
-      /pro|max|ultra|plus|premium|256|512|1tb|16gb|32gb/i.test(specText);
+      /\b(?:pro|max|ultra|plus|premium)\b|(?:256|512)\s*gb|\b1\s*tb\b|\b(?:16|32)\s*gb\b/i.test(
+        specText
+      );
     if (hasPremiumSpecs) {
-      recommendedPrice *= 1.06;
+      specFactor = 1.06;
+      recommendedPrice *= specFactor;
       factors.push('Premium specification detected — 6% value boost applied');
     }
   }
 
   // Comparable listings refinement
-  if (comparableListings.length >= 3) {
-    const similarPrices = comparableListings
-      .filter((p) => p.condition === condition)
-      .map((p) => Number(p.price) || 0)
-      .filter((p) => p > 0)
-      .sort((a, b) => a - b);
-
-    if (similarPrices.length > 0) {
-      const medianComparable = similarPrices[Math.floor(similarPrices.length / 2)];
+  if (sameConditionRawPrices.length >= 3 && sameConditionPrices.length > 0) {
+      const medianComparable = sameConditionPrices[Math.floor(sameConditionPrices.length / 2)];
+      sameConditionMedian = medianComparable;
       // Weighted blend: 70% our calc, 30% market comparable
       const blended = recommendedPrice * 0.7 + medianComparable * 0.3;
-      factors.push(`Blended with median of ${similarPrices.length} same-condition comparables`);
+      factors.push(
+        `Blended 70% heuristic estimate with 30% upper median of ${sameConditionPrices.length} same-condition comparables`
+      );
       recommendedPrice = blended;
-      // Confidence from comparables is granted ONCE: when an original price
-      // exists, this refinement is the comparables evidence (market
-      // corroboration of an independent depreciation estimate). When there
-      // was NO original price the median-of-comparables base path above
-      // already granted the comparables bump — granting it again here would
-      // double-count the same data.
+      comparableMedian = medianComparable;
       if (original > 0) confidence += 0.1;
-    }
   }
 
   if (recommendedPrice <= 0) {
@@ -215,6 +297,27 @@ const calculateRecommendedPrice = async ({
         'Insufficient data to recommend a price. Provide the original (MSRP) price, or wait for more comparable listings in this category.',
       factors: ['No original price and no comparable listings found'],
       source: 'insufficient_data',
+      breakdown: {
+        originalPrice: original,
+        category: categoryName || '',
+        yearsUsed: years,
+        annualDepreciationRate: depRate,
+        depreciatedPrice,
+        depreciationAmount: Math.max(0, original - depreciatedPrice),
+        brandMultiplier: bm,
+        conditionMultiplier: cm,
+        cvConditionScore: cleanConditionScore,
+        cvAdjustmentFactor: cvFactor,
+        damageScore: cleanDamageScore,
+        damageAdjustmentFactor: damageFactor,
+        specificationAdjustmentFactor: specFactor,
+        comparableCount: relevantComparables.length,
+        sameConditionComparableCount: sameConditionRawPrices.length,
+        comparablePrices: basePrices,
+        iqrOutlierCount: priceValues.length - basePrices.length,
+        comparableMedian,
+        sameConditionMedian,
+      },
     };
   }
 
@@ -226,8 +329,8 @@ const calculateRecommendedPrice = async ({
   confidence = clamp(confidence, 0, 0.95);
 
   const explanation =
-    `Based on a ${original > 0 ? 'depreciation model' : 'comparable listings'} ` +
-    `adjusted by condition, brand, age, visual condition analysis, and ${comparableListings.length} ` +
+    `Based on a deterministic ${original > 0 ? 'depreciation model' : 'comparable-listing estimate'} ` +
+    `adjusted by condition, brand, age, visual condition analysis, and ${relevantComparables.length} ` +
     `comparable listings.`;
 
   const result = {
@@ -238,9 +341,35 @@ const calculateRecommendedPrice = async ({
     explanation,
     factors,
     source,
+    breakdown: {
+      originalPrice: original,
+      category: categoryName || '',
+      yearsUsed: years,
+      annualDepreciationRate: depRate,
+      depreciatedPrice,
+      depreciationAmount: Math.max(0, original - depreciatedPrice),
+      brandMultiplier: bm,
+      conditionMultiplier: cm,
+      cvConditionScore: cleanConditionScore,
+      cvAdjustmentFactor: cvFactor,
+      damageScore: cleanDamageScore,
+      damageAdjustmentFactor: damageFactor,
+      specificationAdjustmentFactor: specFactor,
+      comparableCount: relevantComparables.length,
+      sameConditionComparableCount: sameConditionRawPrices.length,
+      comparablePrices: basePrices,
+      iqrOutlierCount: priceValues.length - basePrices.length,
+      comparableMedian,
+      sameConditionMedian,
+      comparableBlendWeight: sameConditionRawPrices.length >= 3 ? 0.3 : 0,
+    },
   };
 
   return result;
 };
 
-module.exports = { calculateRecommendedPrice };
+module.exports = {
+  calculateRecommendedPrice,
+  trimIQR,
+  filterComparableListings,
+};

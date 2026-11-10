@@ -120,11 +120,12 @@ const perceptualHashFromBuffer = async (imageBuffer) => {
 
     // Sharp unavailable: this is NOT a perceptual hash. Tag it so the
     // duplicate pipeline can tell the two hash types apart instead of
-    // comparing a SHA-256 digest as if it were DCT pHash (the SCRUM-32
-    // length-only guard used to rely on the value being 16 hex chars, which
-    // a truncated digest also satisfies — a genuine hash-type mismatch).
+    // comparing a SHA-256 digest as if it were DCT pHash.
     return SHA256_PREFIX + crypto.createHash('sha256').update(imageBuffer).digest('hex');
   } catch (err) {
+    // Sharp failed to process the image (unsupported format, corrupt, etc.)
+    // Fall back to tagged SHA-256 so the upload can proceed but the hash
+    // will be ignored by pHash duplicate detection (correctly tagged).
     return SHA256_PREFIX + crypto.createHash('sha256').update(imageBuffer).digest('hex');
   }
 };

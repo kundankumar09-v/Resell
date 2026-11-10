@@ -12,7 +12,10 @@ const Report = require('../models/Report');
 
 // Services
 const { calculateTrustScore } = require('../services/trustScore');
-const { calculateRecommendedPrice } = require('../services/priceRecommendation');
+const {
+  calculateRecommendedPrice,
+  filterComparableListings,
+} = require('../services/priceRecommendation');
 const { detectRisk } = require('../services/fraudDetection');
 const { convert, SUPPORTED, BASE } = require('../services/exchangeRates');
 const { hammingDistance, similarity } = require('../services/imageHash');
@@ -126,6 +129,54 @@ describe('Service Unit Tests', () => {
         comparableListings: comparables,
       });
       expect(result.recommendedPrice).toBeGreaterThan(0);
+    });
+
+    it('filters comparable listings by category, brand, currency and supplied specifications', () => {
+      const requested = {
+        category: 'Electronics',
+        brand: 'Apple',
+        currencyCode: 'INR',
+        specifications: [{ key: 'storage', value: '128GB' }],
+        comparableListings: [
+          { price: 100, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 105, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 110, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 115, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 10000, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 1, category: 'Fashion', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 2, category: 'Electronics', brand: 'Samsung', currencyCode: 'INR', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 3, category: 'Electronics', brand: 'Apple', currencyCode: 'USD', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 4, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', specifications: [{ key: 'storage', value: '256GB' }] },
+        ],
+      };
+
+      expect(filterComparableListings(requested).map((listing) => listing.price)).toEqual([
+        100, 105, 110, 115, 10000,
+      ]);
+    });
+
+    it('reports IQR outliers and uses the upper median for comparable pricing', async () => {
+      const result = await calculateRecommendedPrice({
+        category: 'Electronics',
+        brand: 'Apple',
+        currencyCode: 'INR',
+        specifications: [{ key: 'storage', value: '128GB' }],
+        originalPrice: 0,
+        condition: 'good',
+        comparableListings: [
+          { price: 100, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 105, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 110, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 115, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 10000, category: 'Electronics', brand: 'Apple', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+          { price: 2, category: 'Electronics', brand: 'Samsung', currencyCode: 'INR', condition: 'good', specifications: [{ key: 'storage', value: '128GB' }] },
+        ],
+      });
+
+      expect(result.recommendedPrice).toBe(110);
+      expect(result.breakdown.comparableCount).toBe(5);
+      expect(result.breakdown.iqrOutlierCount).toBe(1);
+      expect(result.breakdown.comparableMedian).toBe(110);
     });
 
     it('grants the comparables confidence bump on exactly one path (no original price)', async () => {

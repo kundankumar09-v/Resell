@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Search, Eye, Flag, CheckCircle, XCircle, AlertTriangle, ShieldCheck, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { adminService } from '../services/services';
+import { adminService, duplicateService } from '../services/services';
 import AdminLayout from '../components/admin/AdminLayout';
 import Loader from '../components/ui/Loader';
 import { formatDate } from '../utils/format';
@@ -80,6 +80,28 @@ export default function AdminProducts() {
       toast.success(isFlagged ? 'Listing flagged' : 'Flag removed');
     } catch {
       toast.error('Failed to update');
+    }
+  };
+
+  const handleDuplicateReview = async (product, status) => {
+    try {
+      const { data } = await duplicateService.review(product._id, status, 'Reviewed in admin console');
+      setItems((prev) =>
+        prev.map((item) =>
+          item._id === product._id
+            ? {
+                ...item,
+                aiAnalysis: {
+                  ...item.aiAnalysis,
+                  duplicateAssessment: data.assessment,
+                },
+              }
+            : item
+        )
+      );
+      toast.success(status === 'confirmed_duplicate' ? 'Duplicate confirmed' : 'Marked as not duplicate');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to save duplicate review');
     }
   };
 
@@ -338,6 +360,55 @@ export default function AdminProducts() {
                             )}
                           </div>
                         </div>
+                        {p.aiAnalysis?.duplicateAssessment && (
+                          <div className="mt-4 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                              <div>
+                                <div className="text-xs font-medium text-slate-600 dark:text-slate-300 uppercase tracking-wide">
+                                  Duplicate assessment · {p.aiAnalysis.duplicateAssessment.reviewStatus || 'not_required'}
+                                </div>
+                                <div className="mt-1 text-xs text-slate-500">
+                                  pHash distance: {p.aiAnalysis.duplicateAssessment.imageCopy?.distance ?? '—'} ·
+                                  MobileNetV2: {p.aiAnalysis.duplicateAssessment.physicalItemScore != null
+                                    ? `${Math.round(p.aiAnalysis.duplicateAssessment.physicalItemScore * 100)}%`
+                                    : '—'} ·
+                                  CLIP: {p.aiAnalysis.duplicateAssessment.clipSimilarity != null
+                                    ? `${Math.round(p.aiAnalysis.duplicateAssessment.clipSimilarity * 100)}%`
+                                    : '—'} ·
+                                  Text: {p.aiAnalysis.duplicateAssessment.textSimilarity != null
+                                    ? `${Math.round(p.aiAnalysis.duplicateAssessment.textSimilarity * 100)}%`
+                                    : '—'}
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  Similarity is supporting evidence; a confirmed decision is recorded separately from listing status.
+                                </p>
+                              </div>
+                              {p.aiAnalysis.duplicateAssessment.reviewStatus === 'pending' && (
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDuplicateReview(p, 'confirmed_duplicate')}
+                                    className="btn-secondary text-xs text-red-700"
+                                  >
+                                    Confirm duplicate
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDuplicateReview(p, 'not_duplicate')}
+                                    className="btn-secondary text-xs text-emerald-700"
+                                  >
+                                    Not a duplicate
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {p.aiAnalysis.duplicateAssessment.reasons?.length > 0 && (
+                              <ul className="mt-2 text-xs text-slate-600 space-y-1">
+                                {p.aiAnalysis.duplicateAssessment.reasons.map((reason, i) => <li key={i}>{reason}</li>)}
+                              </ul>
+                            )}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   )}

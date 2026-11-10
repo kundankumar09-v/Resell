@@ -10,9 +10,13 @@ FastAPI Application serving:
 import os
 import time
 import logging
+import hmac
+import uuid
 from typing import List, Dict, Any, Optional
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Request, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
 from models.clip_model import (
@@ -32,10 +36,154 @@ from pipeline.price_v2 import evaluate_price_v2
 from pipeline.ann_index import ann_index
 from pipeline.logging_store import log_prediction, record_outcome, drift_report
 from pipeline.embedding_cache import cache_stats as embed_cache_stats
-import uuid
+
+# ── SSRF Protection ──────────────────────────────────────────────
+import ipaddress
+import socket
+from urllib.parse import urlparse
+from typing import List
+
+# Private/reserved IP ranges to block (RFC 1918, 4193, 6598, 3927, etc.)
+BLOCKED_IP_NETWORKS = [
+    ipaddress.ip_network("10.0.0.0/8"),      # RFC 1918
+    ipaddress.ip_network("172.16.0.0/12"),   # RFC 1918
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918
+    ipaddress.ip_network("127.0.0.0/8"),     # Loopback
+    ipaddress.ip_network("169.254.0.0/16"),  # Link-local
+    ipaddress.ip_network("::1/128"),         # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),        # IPv6 unique local (RFC 4193)
+    ipaddress.ip_network("fe80::/10"),       # IPv6 link-local
+    ipaddress.ip_network("100.64.0.0/10"),   # CGNAT (RFC 6598)
+]
+
+# Cloud metadata endpoints to block
+BLOCKED_HOSTS = {
+    "169.254.169.254",           # AWS/Azure/GCP metadata
+    "metadata.google.internal",  # GCP metadata
+    "metadata.azure.com",        # Azure metadata
+    "metadata",                  # Generic metadata
+    "localhost",
+    "localhost.localdomain",
+}
+
+MAX_RESPONSE_SIZE = 10 * 1024 * 1024  # 10 MB
+DOWNLOAD_TIMEOUT = 5.0  # seconds
+ALLOWED_SCHEMES = {"http", "https"}
+
+def is_ip_blocked(host: str) -> bool:
+    """Check if host resolves to a blocked IP address."""
+    try:
+        # Handle IPv6 addresses with brackets
+        if host.startswith("["):
+            host = host[1:-1]
+        # Resolve hostname to IP addresses
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            ip_str = info[4][0]
+            try:
+                ip = ipaddress.ip_address(ip_str)
+                for network in BLOCKED_IP_NETWORKS:
+                    if ip in network:
+                        return True
+            except ValueError:
+                continue
+    except (socket.gaierror, socket.timeout, OSError):
+        # If DNS resolution fails, treat as suspicious
+        return True
+    return False
+
+def validate_url(url: str) -> tuple[bool, str]:
+    """Validate URL for SSRF protection. Returns (is_valid, error_message)."""
+    try:
+        parsed = urlparse(url)
+    except Exception as e:
+        return False, f"Invalid URL format: {e}"
+
+    if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        return False, f"Scheme '{parsed.scheme}' not allowed. Only HTTP/HTTPS allowed."
+
+    if not parsed.hostname:
+        return False, "Missing hostname"
+
+    hostname = parsed.hostname.lower()
+
+    # Block cloud metadata endpoints
+    if hostname in BLOCKED_HOSTS:
+        return False, f"Access to '{hostname}' is blocked"
+
+    # Resolve and check IP ranges
+    if is_ip_blocked(hostname):
+        return False, f"Host '{hostname}' resolves to a blocked IP range"
+
+    return True, ""
+
+def fetch_image_safe(url: str, timeout: float = DOWNLOAD_TIMEOUT, max_size: int = MAX_RESPONSE_SIZE) -> bytes:
+    """Safely fetch image with SSRF protection."""
+    import requests
+    
+    is_valid, error = validate_url(url)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=f"URL validation failed: {error}")
+
+    try:
+        # Stream response to enforce size limit
+        response = requests.get(
+            url,
+            timeout=timeout,
+            stream=True,
+            headers={"User-Agent": "ReSell-ML/1.0"},
+            allow_redirects=True
+        )
+        response.raise_for_status()
+
+        # Validate redirect chain
+        for resp in response.history + [response]:
+            redirect_valid, redirect_error = validate_url(resp.url)
+            if not redirect_valid:
+                raise HTTPException(status_code=400, detail=f"Redirect to blocked URL: {redirect_error}")
+
+        # Read with size limit
+        content = b""
+        for chunk in response.iter_content(chunk_size=8192):
+            content += chunk
+            if len(content) > max_size:
+                raise HTTPException(status_code=413, detail=f"Response exceeds {max_size} bytes limit")
+        
+        return content
+
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=408, detail="Download timeout")
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(status_code=400, detail=f"Download failed: {str(e)}")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ml-service")
+
+# Service-to-service authentication
+# ML_SERVICE_API_KEY is set in docker-compose and backend .env for internal calls
+ML_SERVICE_API_KEY = os.environ.get("ML_SERVICE_API_KEY", "")
+# In production, this MUST be set. In development, we allow unauthenticated for local testing.
+ML_AUTH_REQUIRED = os.environ.get("ML_AUTH_REQUIRED", "false").lower() == "true" or os.environ.get("NODE_ENV") == "production"
+
+api_key_header = APIKeyHeader(name="X-Service-Token", auto_error=False)
+
+async def verify_service_token(x_service_token: Optional[str] = Depends(api_key_header)):
+    """Verify service-to-service authentication token for internal ML endpoints."""
+    if not ML_AUTH_REQUIRED:
+        return True  # Allow unauthenticated in development
+    if not ML_SERVICE_API_KEY:
+        logger.error("ML_SERVICE_API_KEY not configured but ML_AUTH_REQUIRED=true")
+        raise HTTPException(status_code=500, detail="Service authentication misconfigured")
+    if not x_service_token:
+        raise HTTPException(status_code=401, detail="Missing X-Service-Token header")
+    # Constant-time comparison
+    if not hmac.compare_digest(x_service_token, ML_SERVICE_API_KEY):
+        raise HTTPException(status_code=403, detail="Invalid service token")
+    return True
+
+
+# Public endpoints that don't require service auth (health, version)
+PUBLIC_PATHS = {"/health", "/", "/docs", "/openapi.json", "/redoc"}
 
 app = FastAPI(
     title="ReSell ML Microservice",
@@ -43,12 +191,37 @@ app = FastAPI(
     version="2.0.0"
 )
 
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Global authentication middleware for ML service."""
+    # Skip auth for public paths and OPTIONS (CORS preflight)
+    if request.url.path in PUBLIC_PATHS or request.method == "OPTIONS":
+        return await call_next(request)
+    
+    if ML_AUTH_REQUIRED:
+        token = request.headers.get("X-Service-Token")
+        if not token or not hmac.compare_digest(token, ML_SERVICE_API_KEY):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: Valid X-Service-Token required"}
+            )
+    
+    return await call_next(request)
+
+# CORS configuration — explicit allowlist, no wildcard with credentials
+_allowed_origins = os.environ.get("ML_ALLOWED_ORIGINS", "").split(",")
+_allowed_origins = [o.strip() for o in _allowed_origins if o.strip()]
+# Fallback for local development only
+if not _allowed_origins and os.environ.get("NODE_ENV") != "production":
+    _allowed_origins = ["http://localhost:3000", "http://localhost:5000", "http://127.0.0.1:3000", "http://127.0.0.1:5000"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=len(_allowed_origins) > 0,  # Only allow credentials with explicit origins
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Service-Token"],
+    max_age=600,
 )
 
 

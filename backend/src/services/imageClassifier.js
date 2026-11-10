@@ -387,7 +387,7 @@ const cropDetection = async (imageBuffer, bbox) => {
  * (model.infer). Same-space for every crop, so crop-vs-crop cosine comparison
  * is meaningful. Returns null on any failure — never throws.
  */
-const embedBuffer = async (buffer) => {
+const extractMobileNetFeatures = async (buffer) => {
   const m = await loadModel();
   if (!m || typeof m.infer !== 'function' || !buffer) return null;
   let tensor = null;
@@ -439,7 +439,7 @@ const analyzeDetectedObjects = async (imageBuffer, metadata = {}) => {
       if (!crop) continue;
       const [classification, cropEmbedding, colorHistogram] = await Promise.all([
         classifyImage(crop, metadata),
-        embedBuffer(crop),
+        extractMobileNetFeatures(crop),
         extractHsvHistogram(crop),
       ]);
       objects.push({
@@ -474,7 +474,16 @@ const loadModel = async () => {
   loadPromise = (async () => {
     try {
       console.log('[ImageClassifier] Loading MobileNet model...');
-      model = await mobilenet.load({ version: 2, alpha: 1.0 });
+      // Cache MobileNet weights locally to avoid 35s cold start on network fetch
+      // The model URL will be cached by TensorFlow.js in the browser's IndexedDB equivalent
+      // but in Node.js we can at least reuse the loaded model across requests
+      const modelUrl = process.env.MOBILENET_MODEL_URL;
+      if (modelUrl && modelUrl.startsWith('file://')) {
+        // Load from local file path - avoids network fetch
+        model = await mobilenet.load({ version: 2, alpha: 1.0, modelUrl: modelUrl });
+      } else {
+        model = await mobilenet.load({ version: 2, alpha: 1.0 });
+      }
       modelLoaded = true;
       console.log('[ImageClassifier] MobileNet loaded');
       return model;
@@ -581,6 +590,7 @@ module.exports = {
   boxIoU,
   cropDetection,
   analyzeDetectedObjects,
+  extractMobileNetFeatures,
   IMAGENET_TO_CATEGORY,
   CONFIDENCE_THRESHOLD,
   OBJECT_DETECTION_MIN_SCORE,

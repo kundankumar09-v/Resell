@@ -29,6 +29,20 @@ export const productService = {
   verifyPossession: (id, data) => api.post(`/products/${id}/identity/verify-possession`, data),
 };
 
+export const pricingService = {
+  recommend: (data, config = {}) => api.post('/pricing/recommend', data, config),
+  list: (params) => api.get('/pricing', { params }),
+  get: (productId) => api.get(`/pricing/${productId}`),
+};
+
+export const duplicateService = {
+  list: (params) => api.get('/duplicates', { params, _noCache: true }),
+  analyze: (productId) => api.post('/duplicates/analyze', { productId }),
+  get: (productId) => api.get(`/duplicates/${productId}`, { _noCache: true }),
+  review: (productId, status, note = '') =>
+    api.patch(`/duplicates/${productId}/review`, { status, note }),
+};
+
 export const categoryService = {
   list: () => api.get('/categories'),
   get: (slug) => api.get(`/categories/${slug}`),

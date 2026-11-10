@@ -155,9 +155,13 @@ const notificationRoutes = require('./routes/notificationRoutes');
 const orderRoutes = require('./routes/orderRoutes');
 const { startScheduler: startExchangeScheduler } = require('./services/exchangeRates');
 const { registerSweepJob } = require('./queues');
+const duplicateRoutes = require('./routes/duplicateRoutes');
+const pricingRoutes = require('./routes/pricingRoutes');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
+app.use('/api/duplicates', duplicateRoutes);
+app.use('/api/pricing', pricingRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/favorites', favoriteRoutes);
 app.use('/api/chat', chatRoutes);
@@ -207,7 +211,9 @@ if (require.main === module) {
         server.listen(PORT, () => {
         console.log(`[Server] Running on port ${PORT} [${process.env.NODE_ENV || 'development'}]`);
         registerSweepJob();
-        // Warm MobileNet in background to avoid 18s cold start on first upload
+        // Warm MobileNet in background to avoid ~35s cold start on first upload
+        // The model is loaded from TF Hub (https://tfhub.dev) and cached by TF.js.
+        // On first run, this downloads ~15MB of weights. Subsequent starts use the cache.
         if (process.env.NODE_ENV !== 'test') {
           const { loadModel } = require('./services/imageClassifier');
           loadModel().then(() => console.log('[Server] MobileNet warmed')).catch(() => {});
@@ -254,5 +260,4 @@ process.on('SIGTERM', () => gracefulShutdown(0));
 process.on('SIGINT', () => gracefulShutdown(0));
 
 module.exports = { app, server, io };
-
 

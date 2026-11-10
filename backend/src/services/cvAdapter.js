@@ -1,12 +1,7 @@
-// Adapter pattern for computer vision providers.
-// Trade-off decision: We implement option (b) — a clean adapter interface
-// with LocalHeuristicProvider and RemoteMLProvider. This lets us:
-// 1. Swap in a real ML model later without touching imageProcessor.js
-// 2. Clearly document that current analysis is heuristic-based
-// 3. Demonstrate integration architecture for portfolio/report purposes
-//
-// The RemoteMLProvider is a stub that logs a warning when ML_SERVICE_URL
-// is set but the service isn't actually running.
+// Computer Vision Provider
+// The local heuristic implementation is the primary provider.
+// Remote ML integration (via ML microservice) is not currently implemented.
+// If ML_SERVICE_URL is configured, it will be logged but local heuristics will be used.
 
 const computerVision = require('./computerVision');
 
@@ -28,52 +23,14 @@ class LocalHeuristicProvider {
   get name() { return 'local-heuristic'; }
 }
 
-class RemoteMLProvider {
-  constructor(url) {
-    this.url = url;
-    this.available = false;
-    this._warned = false;
-  }
-
-  async _check() {
-    // Stub: in production, would health-check the ML service
-    if (!this._warned) {
-      console.warn(`[CV] ML_SERVICE_URL=${this.url} is configured but remote ML service is not implemented. Falling back to local heuristic.`);
-      this._warned = true;
-    }
-    return false;
-  }
-
-  async assessCondition(buffer) {
-    if (await this._check()) {
-      // Would: POST ${this.url}/condition with buffer
-    }
-    return computerVision.assessCondition(buffer);
-  }
-
-  async detectDamage(buffer) {
-    if (await this._check()) {
-      // Would: POST ${this.url}/damage with buffer
-    }
-    return computerVision.detectDamage(buffer);
-  }
-
-  async classifyProduct(buffer, metadata) {
-    if (await this._check()) {
-      // Would: POST ${this.url}/classify with buffer + metadata
-    }
-    return computerVision.classifyProduct(buffer, metadata);
-  }
-
-  get name() { return 'remote-ml (fallback to heuristic)'; }
-}
-
-// Factory: returns the appropriate provider based on config
+// Factory: returns the local heuristic provider
+// NOTE: Remote ML integration via ML microservice is not implemented.
+// The ML_SERVICE_URL config is accepted but currently unused - local heuristics are always used.
 const createCVProvider = () => {
   if (ML_URL) {
-    return new RemoteMLProvider(ML_URL);
+    console.warn('[CV] ML_SERVICE_URL is configured but remote ML service is not implemented. Using local heuristic provider.');
   }
   return new LocalHeuristicProvider();
 };
 
-module.exports = { createCVProvider, LocalHeuristicProvider, RemoteMLProvider };
+module.exports = { createCVProvider, LocalHeuristicProvider };

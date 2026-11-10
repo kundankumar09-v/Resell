@@ -41,6 +41,7 @@ import json
 import os
 import sys
 import time
+from typing import Optional
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps

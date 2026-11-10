@@ -50,14 +50,11 @@ def is_model_loaded():
 
 
 def download_image(url_or_path: str, timeout: int = 10) -> Image.Image:
-    """Download and return PIL Image with user agent headers"""
+    """Download and return PIL Image with SSRF protection"""
     if url_or_path.startswith("http://") or url_or_path.startswith("https://"):
-        req = urllib.request.Request(
-            url_or_path,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; ReSell-ML/1.0)"}
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            image_data = response.read()
+        # Use the SSRF-safe fetch function
+        from main import fetch_image_safe
+        image_data = fetch_image_safe(url_or_path, timeout=timeout)
         return Image.open(io.BytesIO(image_data)).convert("RGB")
     else:
         return Image.open(url_or_path).convert("RGB")

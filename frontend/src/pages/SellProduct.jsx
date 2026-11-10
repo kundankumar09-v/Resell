@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Upload,
@@ -19,7 +19,7 @@ import {
   Bot,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { productService, categoryService } from '../services/services';
+import { productService, categoryService, pricingService } from '../services/services';
 import { formatPrice, getConditionLabel, cn } from '../utils/format';
 import PageTransition from '../components/layout/PageTransition';
 import { TiltCard } from '../components/ui/TiltCard';
@@ -87,6 +87,8 @@ export default function SellProduct() {
   const [aiAnalysis, setAiAnalysis] = useState(null);
   const [identityStatus, setIdentityStatus] = useState(null);
   const [priceSuggestion, setPriceSuggestion] = useState(null);
+  const [priceSuggestionError, setPriceSuggestionError] = useState('');
+  const [uploadDuplicateCheck, setUploadDuplicateCheck] = useState(null);
   const [categoryAutoFilled, setCategoryAutoFilled] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   // Post-submit: the created product's ID and worker suggestion polling state
@@ -212,10 +214,11 @@ export default function SellProduct() {
     }
   }, [aiAnalysis, categories, categoryAutoFilled, form.category]);
 
-  // Fetch price suggestion when category/condition/brand change - send INR to API
+  // Fetch deterministic price guidance using the same stored currency (INR).
   useEffect(() => {
     if (!form.category || !form.condition) {
       setPriceSuggestion(null);
+      setPriceSuggestionError('');
       return;
     }
     const controller = new AbortController();
@@ -229,16 +232,41 @@ export default function SellProduct() {
         originalPriceForApi = undefined;
       }
       const yearsUsedNum = toInt(form.yearsUsed);
-      productService.suggestPrice({
+      pricingService.recommend({
         category: form.category,
         condition: form.condition,
         brand: form.brand || undefined,
+        model: form.model || undefined,
         originalPrice: originalPriceForApi,
         yearsUsed: Number.isFinite(yearsUsedNum) ? yearsUsedNum : undefined,
-      }).then((r) => setPriceSuggestion(r.data)).catch(() => {});
+        specifications: form.specifications.filter((spec) => spec.key?.trim() && spec.value?.trim()),
+        currencyCode: 'INR',
+      }, { signal: controller.signal }).then(({ data }) => {
+        setPriceSuggestion({
+          ...data,
+          suggestedPrice: data.recommendedPrice,
+          priceRange: { min: data.minPrice, max: data.maxPrice },
+          comparableCount: data.breakdown?.comparableCount || 0,
+        });
+        setPriceSuggestionError('');
+      }).catch((err) => {
+        if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          setPriceSuggestionError(err.response?.data?.message || 'Price recommendation is temporarily unavailable.');
+        }
+      });
     }, 500); // debounce 500ms
     return () => { clearTimeout(timeoutId); controller.abort(); };
-  }, [form.category, form.condition, form.brand, form.originalPrice, form.yearsUsed, selectedCurrency, rates]);
+  }, [
+    form.category,
+    form.condition,
+    form.brand,
+    form.model,
+    form.originalPrice,
+    form.yearsUsed,
+    form.specifications,
+    selectedCurrency,
+    rates,
+  ]);
 
   const handleLocationDetect = async () => {
     const result = await locationDetector.detect();
@@ -289,6 +317,9 @@ export default function SellProduct() {
     try {
       const { data } = await productService.uploadImages(formData);
       setImages((prev) => [...prev, ...data.images]);
+      if (data.duplicateCheck) {
+        setUploadDuplicateCheck(data.duplicateCheck);
+      }
       if (data.analysis) {
         setAiAnalysis((prev) => ({
           ...prev,
@@ -325,6 +356,7 @@ export default function SellProduct() {
 
   const removeImage = (idx) => {
     setImages((prev) => prev.filter((_, i) => i !== idx));
+    setUploadDuplicateCheck(null);
   };
 
   const addSpec = () => {
@@ -935,6 +967,44 @@ export default function SellProduct() {
                         ))}
                       </div>
                     )}
+                    {uploadDuplicateCheck && (
+                      <div
+                        className={`mt-4 rounded-xl border p-3 ${
+                          uploadDuplicateCheck.matches?.length
+                            ? 'border-amber-300 bg-amber-50'
+                            : 'border-emerald-200 bg-emerald-50'
+                        }`}
+                        role="status"
+                      >
+                        <p className="text-sm font-semibold text-slate-800">
+                          {uploadDuplicateCheck.matches?.length
+                            ? 'Potential duplicate detected — review before publishing'
+                            : 'No potential duplicate detected'}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">
+                          A similar photo is a review signal, not proof that the listings are fraudulent.
+                        </p>
+                        {uploadDuplicateCheck.matches?.map((match) => (
+                          <Link
+                            key={`${match.productId}-${match.hammingDistance}`}
+                            to={`/product/${match.productId}`}
+                            className="mt-3 flex items-center gap-3 rounded-lg bg-white p-2"
+                          >
+                            {match.imageUrl ? (
+                              <img src={match.imageUrl} alt="" className="h-12 w-12 rounded object-cover" />
+                            ) : (
+                              <div className="h-12 w-12 rounded bg-slate-200" />
+                            )}
+                            <span className="min-w-0 flex-1 truncate text-xs text-slate-700">
+                              {match.title || 'Matching listing'}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              {match.relationship} · {match.hammingDistance} bit difference
+                            </span>
+                          </Link>
+                        ))}
+                      </div>
+                    )}
                   </TiltCard>
                 </ScrollReveal>
               </motion.div>
@@ -1110,6 +1180,31 @@ export default function SellProduct() {
                             Use suggested price
                           </button>
                         </div>
+                      )}
+                      {priceSuggestion?.breakdown && (
+                        <div className="mt-2 text-[11px] text-slate-500 space-y-1">
+                          <p>{priceSuggestion.explanation}</p>
+                          <p>
+                            Original price: {priceSuggestion.breakdown.originalPrice
+                              ? getDisplayPrice(priceSuggestion.breakdown.originalPrice)
+                              : 'not provided'}
+                            {' · '}Depreciation: {Math.round((priceSuggestion.breakdown.annualDepreciationRate || 0) * 100)}%/year
+                            {' · '}Condition factor: {priceSuggestion.breakdown.conditionMultiplier?.toFixed?.(2) || '1.00'}×
+                            {' · '}Brand factor: {priceSuggestion.breakdown.brandMultiplier?.toFixed?.(2) || '1.00'}×
+                          </p>
+                          <p>
+                            Comparables: {priceSuggestion.breakdown.sameConditionComparableCount || 0} same-condition
+                            {' · '}Median: {priceSuggestion.breakdown.sameConditionMedian
+                              ? getDisplayPrice(priceSuggestion.breakdown.sameConditionMedian)
+                              : 'unavailable'}
+                            {priceSuggestion.breakdown.iqrOutlierCount > 0
+                              ? ` · ${priceSuggestion.breakdown.iqrOutlierCount} outlier(s) removed`
+                              : ''}
+                          </p>
+                        </div>
+                      )}
+                      {priceSuggestionError && (
+                        <p className="mt-2 text-xs text-red-600" role="alert">{priceSuggestionError}</p>
                       )}
                     </div>
 
@@ -1354,6 +1449,23 @@ export default function SellProduct() {
                               <div key={i}>· {f}</div>
                             ))}
                           </div>
+                        )}
+                        {priceSuggestion.breakdown && (
+                          <div className="mt-2 text-xs text-slate-500">
+                            <p>{priceSuggestion.explanation}</p>
+                            <p className="mt-1">
+                              {priceSuggestion.breakdown.sameConditionComparableCount || 0} same-condition comparables
+                              {priceSuggestion.breakdown.sameConditionMedian
+                                ? ` · upper median ${getDisplayPrice(priceSuggestion.breakdown.sameConditionMedian)}`
+                                : ''}
+                              {priceSuggestion.breakdown.iqrOutlierCount > 0
+                                ? ` · ${priceSuggestion.breakdown.iqrOutlierCount} outlier(s) removed`
+                                : ''}
+                            </p>
+                          </div>
+                        )}
+                        {priceSuggestionError && (
+                          <p className="mt-2 text-xs text-red-600" role="alert">{priceSuggestionError}</p>
                         )}
                         <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
                           <button

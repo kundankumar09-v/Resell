@@ -75,11 +75,11 @@ cd backend && npm run seed -- --force
 
 | Feature | Description |
 |---|---|
-| **Image Fraud Detection** | Multi-layer pipeline: 6-hash pHash probing, CLIP-backed whole-image vector matching, cross-category CLIP search, and the feature-flagged LightGBM fraud pipeline |
+| **Image Fraud Detection** | Four evidence layers: orientation-aware pHash, MobileNetV2 feature similarity, CLIP vector search, and supporting title/description similarity; these signals remain separately auditable |
 | **Product Identity** | Serial / IMEI / VIN registry with cryptographic possession verification and provenance chain |
-| **AI Price Recommendation** | Depreciation model + market comparables + visual condition adjustment, blended with the ML quantile estimate (`ML_BLEND_WEIGHT`) |
+| **AI Price Recommendation** | Deterministic depreciation heuristic + comparable listings + visual condition/damage adjustments, with an interpretable breakdown |
 | **MobileNet Auto-Category** | Automatic product category suggestion from uploaded images |
-| **Multi-Object Handling** | COCO-SSD per-crop classification + primary-item category selection; crop embeddings are stored, but the production fingerprint scan still compares whole-image vectors |
+| **Multi-Object Handling** | COCO-SSD per-crop classification + primary-item category selection; the graded duplicate assessment can compare crop embeddings, while the separate legacy fraud-risk fingerprint uses whole-image vectors |
 | **Scam-Text Detection** | Lexical analyzer (contact info, urgency clichés, formatting abuse, urgency × lowball interaction) feeding the same risk score — capped so text alone can never flag a listing |
 | **Listing Velocity Signals** | Behavioral listing-burst detection (new account vs established), capped and non-stacking |
 | **Seller Trust Score** | Transparent 0-100 score with per-component breakdown and a repeat-buyer concentration cap |
@@ -148,10 +148,11 @@ User uploads images
     +- 1. pHash family (plain/mirror/r90/r180/r270/vflip)
     +- 2. MobileNet category classification + COCO-SSD crop analysis
     +- 3. Sharp condition/damage heuristics
-    +- 4. /extract-cnn image embedding (CLIP-backed 512-D vector in legacy cnnFeatures)
-    +- 5. Primary-image CLIP embedding, local/ML price estimate
-    +- 6. Description/text and image/category risk signals
-    +- 7. v1 risk aggregation + available v2 fusion -> aiAnalysis
+    +- 4. MobileNetV2 whole-image feature vector (stored in images[].cnnFeatures)
+    +- 5. Primary-image CLIP embedding and separate CLIP duplicate candidate search
+    +- 6. Title/description duplicate evidence and image/category risk signals
+    +- 7. Deterministic local price recommendation
+    +- 8. v1 risk aggregation + available v2 fusion -> aiAnalysis
 ```
 
 > Ordering note: the list above is the conceptual pipeline (§7.1). The exact
@@ -322,6 +323,8 @@ The backend is a monolithic Express application running on **port 5000**.
 |---|---|---|
 | `/api/auth` | authController | POST /register, POST /login, POST /logout, POST /refresh, GET /me, PUT /profile, PUT /password |
 | `/api/products` | productController | GET /, POST /, GET /:id, PUT /:id, DELETE /:id, GET /suggest-price, GET /brands, GET /mine, GET /:id/similar, GET /:id/reviews, GET /:id/identity, POST /:id/identity/possession-challenge, PATCH /:id/sold |
+| `/api/duplicates` | duplicateAssessmentController | Authenticated GET /, POST /analyze, GET /:id; admin-only PATCH /:id/review |
+| `/api/pricing` | pricingController | Authenticated POST /recommend, GET /, GET /:productId |
 | `/api/categories` | categoryController | GET /, GET /stats, GET /:slug, POST /, PUT /:id, DELETE /:id |
 | `/api/sellers` | sellerController | GET /:id, GET /:id/trust, POST /:id/reviews, GET /:id/similar |
 | `/api/offers` | offerController | POST /, GET /mine, GET /received, GET /:id, PUT /:id, POST /:id/accept, POST /:id/reject, POST /:id/counter |
@@ -343,6 +346,8 @@ The backend is a monolithic Express application running on **port 5000**.
 | `/api/auth/register` | 15 min | 20 |
 | Product creation | 1 hour | 20 |
 | Chat messages | 1 min | 60 |
+| Duplicate analysis requests | 15 min | 10 |
+| Price recommendation requests | 15 min | 30 |
 
 ---
 
@@ -355,16 +360,18 @@ The fraud detection, condition assessment, and price recommendation system is sp
 
 ### 7.1 Image Fraud Detection Pipeline
 
-Every uploaded image is analyzed by the `imageProcessor` BullMQ worker; some local stages run in parallel
-and CNN-vector extraction is a non-blocking follow-up. The worker aggregates risk signals into a **0-100
-score** with human-readable `factors[]`.
+The application has two related but distinct outputs: the legacy fraud-risk score (0-100) and the
+four-layer duplicate assessment (`aiAnalysis.duplicateAssessment`). The worker computes fraud-risk
+signals and persists the four-layer assessment separately. The upload pHash gate also runs before
+Cloudinary storage.
 
 ```
 Image Upload
     |
-    +- Step 1: pHash (64-bit DCT) + 6-hash set (plain/mirror/r90/r180/r270/vflip)
-    |          -> compare against all listings in same category (up to DUPLICATE_SCAN_CAP=500)
-    |          -> Hamming distance <= HASH_SIMILARITY_THRESHOLD=12 -> +35 risk points
+    +- Upload gate: typed, orientation-aware pHash candidate matching
+    |          -> global candidate retrieval (LSH buckets + legacy fallback)
+    |          -> BLOCK at the configured close-copy distance (default 6)
+    |          -> wider REVIEW band (default 12; rotations default 14) is allowed
     |
     +- Step 2: MobileNet classification
     |          -> top ImageNet labels -> ReSell category taxonomy
@@ -378,23 +385,18 @@ Image Upload
     |          -> edge density via Sobel-like gradient
     |          -> score 0-100 (higher = more damage)
     |
-    +- Step 5: whole-image embedding via ML /extract-cnn compatibility route
-    |          -> 512-dim CLIP output stored per image under legacy cnnFeatures
+    +- Worker: MobileNetV2 whole-image features stored in images[].cnnFeatures
     |
     +- Step 6: primary-image CLIP embedding (via ML service /embed)
     |          -> 512-dim vector stored as product.embedding
     |
-    +- Step 7: Visual fingerprint similarity (stored image vectors)
-    |          -> cosine similarity against up to VISUAL_SCAN_CAP=200 candidates
-    |          -> >= 0.90 -> +10 / >= 0.97 -> +20 (supporting-only, section 7.4)
+    +- Four-layer duplicate assessment (separate persisted result)
+    |          -> pHash + MobileNetV2 + CLIP + normalized title/description
+    |          -> graded ALLOW / REVIEW / BLOCK; no new listing-status gate
     |
-    +- Step 8: Description duplicate / scam-text signals
-    |          -> exact description match (fast path) -> +20
-    |          -> near-dup same seller (ML cosine >= 0.92 else 3-gram Jaccard >= 0.85) -> +20
-    |          -> near-dup other seller, same category -> +15
-    |          -> scam-text lexical analyzer -> up to +25 (section 7.10)
-    |
-    +- Step 9: Aggregate (v1 + available v2 fusion) -> product.aiAnalysis updated
+    +- Fraud-risk scoring (independent legacy signals)
+               -> price, text, image/title, category, velocity, scam-text, ML v2
+               -> product.aiAnalysis.riskAssessment
 ```
 
   Identifier ownership verification runs in the product API request before the background image job (only
@@ -522,12 +524,12 @@ The system fuses two independent signals:
 
 **File:** `backend/src/services/productFingerprint.js`
 
-While pHash detects **identical image copies**, the visual fingerprint compares per-image vectors across listings. The persisted field is named `cnnFeatures`, but the current worker fills it through the ML service's `/extract-cnn` compatibility endpoint, which calls the CLIP image encoder and returns a 512-dimensional vector when OpenCLIP is loaded. If OpenCLIP is unavailable, that endpoint returns the model wrapper's deterministic fallback vector instead. The field name and the Product schema's MobileNet comment are therefore stale; they do not describe the current whole-image writer. MobileNet crop embeddings are produced separately by `imageClassifier.embedBuffer()`.
+This section describes the legacy visual fingerprint used as a supporting fraud-risk signal, not the dedicated MobileNet layer in the four-layer duplicate assessment (§7.11). While pHash targets copied image files, this legacy fingerprint compares per-image MobileNetV2 intermediate vectors across listings. The worker extracts them locally with `imageClassifier.extractMobileNetFeatures()` and stores them in `images[].cnnFeatures`. CLIP vectors are stored separately in `product.embedding` and queried by the semantic duplicate layer. Whole-image and crop vectors are never compared across different embedding spaces.
 
 #### How It Works
 
 ```
-Per listing: collect all images with cnnFeatures (currently /extract-cnn CLIP vectors)
+Per listing: collect all images with MobileNetV2 cnnFeatures
           |
           v
 Build aggregate fingerprint:
@@ -549,7 +551,7 @@ Thresholds (configurable via env vars):
   STRONG_SIMILARITY_THRESHOLD = 0.97  -> supporting signal (weight: 20)
 ```
 
-`buildProductFingerprint()` can append a primary-object crop embedding when the caller supplies `aiAnalysis.detectedObjects`. The production `assessVisualSimilarity()` queries currently select only `images.cnnFeatures`, however, so they do not load those crop embeddings; the live cross-listing scan compares the stored whole-image vectors. Different-length vectors are skipped. The signal is supporting evidence, not proof that two listings are the same physical item.
+`buildProductFingerprint()` can append a primary-object crop embedding when the caller supplies `aiAnalysis.detectedObjects`. The legacy fraud-risk `assessVisualSimilarity()` queries only `images.cnnFeatures`, so that path compares stored whole-image vectors. In contrast, the dedicated four-layer assessment loads `aiAnalysis.detectedObjects` and can use crop embeddings (§7.11). Different-length vectors are skipped rather than mixed. The legacy signal is supporting evidence, not proof that two listings are the same physical item.
 
 > **Important design decision:** Visual similarity alone is **never proof of fraud**. Two sellers may legitimately own the same model (e.g., iPhone 15 Pro). The visual fingerprint is always a *supporting signal* combined with other evidence. It can never push a listing to high risk by itself. Cross-seller matches surface as buyer advisories: the listing carries a `buyerAdvisory` line ("Visually similar to another active listing — we recommend verifying details with the seller before paying") rendered on the ProductDetail Trust panel, and a very strong match (≥ 0.97) combined with ≥ 2 other risk signals escalates an otherwise-low listing to medium so it appears in the admin flagged queue — neither listing is ever auto-rejected by this path.
 
@@ -714,11 +716,10 @@ Damage score (0-100):
 #### Step 3: Comparable Listings Blending
 
 ```
-If >= 3 comparables available:
-  1. Filter to same condition as listing
-  2. Compute median of same-condition comparable prices
-  3. Remove outliers via IQR (Tukey's fence)
-  4. Blend: 70% own calculation + 30% market median
+1. Filter to matching currency, category, brand, and any supplied specifications
+2. Remove outliers via IQR (Tukey's fence) when at least 4 comparable prices exist
+3. Use the upper median of matching same-condition listings
+4. With at least 3 same-condition listings, blend: 70% heuristic + 30% market median
 
 IQR outlier removal prevents manipulated listings from skewing recommendations.
 ```
@@ -752,9 +753,10 @@ range       = 26,650 ± 15%           = [22,652.50, 30,647.50]
 ```
 
 The verified local output is `recommendedPrice: 26650`, `minPrice: 22652.50`,
-`maxPrice: 30647.50`, and `confidence: 0.70`. When `/price-estimate` returns a
-valid estimate, the worker persists `source: "hybrid"` and blends the prices as
-`local × 0.30 + ML × 0.70` by default (`ML_BLEND_WEIGHT=0.7`).
+`maxPrice: 30647.50`, and `confidence: 0.70`. Marketplace recommendations now
+use this deterministic heuristic only. When at least three same-condition
+comparables are available, the final estimate is blended 70/30 with their
+upper median; the stored breakdown records the inputs and adjustments.
 
 ### 7.9 Risk Scoring — Unified Fraud Engine
 
@@ -780,7 +782,7 @@ All signals are aggregated into a single score by the `detectRisk()` function:
 | Seller has > 3 reports against them | +15 |
 | AI damage score >= 50 | +5 |
 | Identity signals (OWNERSHIP_MISMATCH, etc.) | +10 to +100 |
-| Stored whole-image vector similarity (`cnnFeatures` legacy field; CLIP-backed) | +10 to +20 |
+| Stored whole-image MobileNetV2 feature similarity (`cnnFeatures`) | +10 to +20 |
 
 ```
 riskScore = clamp(sum of all signals, 0, 100)
@@ -824,7 +826,30 @@ The last rule is an *interaction* signal: neither urgency nor a low price is sus
 
 #### Purpose
 
-The duplicate-detection subsystem exists to prevent image reuse and near-duplicate listings before they propagate. The design goal is **multi-layer defense**: a cheap perceptual-hash gate blocks exact/reposted copies early, stored whole-image vectors provide a supporting visual comparison, text near-duplicate detection blocks the "two words changed" evasion, and signals converge in the unified risk engine (`detectRisk()` in `backend/src/services/fraudDetection.js`). Multi-object detection selects a primary crop for category suggestion, but the live fingerprint query does not load crop embeddings, so its vector comparison remains whole-image based (§7.12). Final outputs are stored in `product.aiAnalysis` (see §11). When the worker detects a confident category mismatch, it also **widens the pHash probe to the suggested category's listings** (cross-category scan routing), so a repost filed under the wrong category cannot scope the duplicate check away.
+The duplicate detector has **four evidence layers**: (1) typed, orientation-aware pHash for image-copy evidence; (2) MobileNetV2 feature similarity for physical-item evidence; (3) CLIP vector search for semantic image similarity; and (4) normalized title/description similarity. Each layer and its availability are persisted separately in `aiAnalysis.duplicateAssessment`. The existing upload pHash gate retains its prior BLOCK/REVIEW semantics; the asynchronous graded assessment records ALLOW/REVIEW/BLOCK without creating a second listing-status gate. CLIP can request human review but is not a standalone block; MobileNet and text remain supporting evidence. The experimental pHash + MobileNetV2 + CLIP combination is recorded separately from the production pHash + CLIP rule. Admin review is audit-logged and does not change listing status.
+
+#### Security — Server-Side Hash Authority (SCRUM-31)
+
+**Never trust client-provided hashes.** All perceptual hashes used for duplicate detection are computed server-side from the actual uploaded image buffers:
+
+- **`POST /api/products/upload-images`**: Computes pHash + mirror + rotation + vflip variants from raw image buffers before Cloudinary upload. Results are persisted in `ImageUploadRecord` keyed by `(user, publicId)`.
+- **`POST /api/products` (createProduct)**: Reads hashes back from `ImageUploadRecord` — client-echoed values are **ignored** when a server-side record exists. Fabricated or omitted hashes are replaced with the server-computed values. Legacy images (no `ImageUploadRecord`) fall back to echoed hashes but are flagged via `aiAnalysis.hashesUnverified=true` for the fraud engine to weight with reduced confidence.
+- **`PUT /api/products/:id` (updateProduct)**: New images are re-verified by fetching the URL and recomputing hashes server-side. Retained images fall back to their stored `perceptualHash`. Unfetchable or unverifiable new images reject the edit outright (400 `IMAGE_VERIFICATION_FAILED`).
+
+This eliminates the attack vector where a crafted API call could omit or fabricate hashes to silently bypass duplicate detection and risk flagging.
+
+#### Same-Seller Relist & Double-Selling Detection
+
+When a seller lists the same physical item again, the four-layer assessment now includes:
+
+| Signal | Trigger | Weight | Layer |
+|---|---|---|---|
+| `SAME_SELLER_RELIST` | Active prior listing with matching object crops (crop-vs-crop cosine ≥ 0.82) | +25 | Layer 2 (MobileNetV2 object-centric) |
+| `DOUBLE_SELLING` | **Sold** prior listing with matching object crops (crop-vs-crop cosine ≥ 0.82) | +30 | Layer 2 (MobileNetV2 object-centric) |
+
+- Uses `compareObjectCentric()` for crop-vs-crop comparison when COCO-SSD crops exist; falls back to whole-image cosine.
+- Self-edit (same `productId`) is explicitly excluded — no false positive on listing updates.
+- These are **supporting signals only** — they never BLOCK on their own; they contribute to `riskScore` for human review.
 
 #### End-to-End Flow (ASCII)
 
@@ -832,95 +857,62 @@ The duplicate-detection subsystem exists to prevent image reuse and near-duplica
 Upload (Cloudinary)
     |
     v
-Sharp preprocess (grayscale 32x32 for pHash; full-res for CV)
+Upload-time pHash gate (existing BLOCK/REVIEW semantics)
     |
     v
-Generate 6-hash set per image:
-  {plain pHash, mirror (flop) pHash, r90, r180, r270, vflip}
+Async image worker builds typed orientation-aware pHash variants
     |
     v
-pHash set-probe against existing listings in same category
-  - scan cap: DUPLICATE_SCAN_CAP = 500
-  - Hamming distance <= HASH_SIMILARITY_THRESHOLD = 12  -> match
-    |
-    v  (if match)
-Upload gate / worker emits DUPLICATE_IMAGE (+35 risk points)
-    |
-    v  (else)
-Visual fingerprint scan (whole-image vectors stored as `cnnFeatures`; currently CLIP-backed)
-  - candidate cap: VISUAL_SCAN_CAP = 200
-  - strongest valid image-pair cosine >= 0.90 -> +10 ; >= 0.97 -> +20
-  - mean of per-image best matches is reported separately as aggregateSimilarity
+Four-layer assessment (persisted in aiAnalysis.duplicateAssessment)
+  1. pHash copy evidence -> typed LSH retrieval + Hamming/transform match
+  2. MobileNetV2 physical-item evidence -> crop/whole-image cosine comparison
+  3. CLIP semantic image evidence -> Atlas / bounded fallback, top-K 50
+  4. Title/description evidence -> normalized character 3-gram Jaccard (0.85)
     |
     v
-Description check (exact fast-path first, then near-duplicate)
-  - exact description match (fast path) -> +20
-  - near-dup same seller: ML cosine >= 0.92 else 3-gram Jaccard >= 0.85
-      (cap DESC_DUP_SCAN_CAP = 100) -> +20
-  - near-dup other seller, same category
-      (cap OTHER_SELLER_DESC_SCAN_CAP = 200) -> +15
-  - scam-text lexical analyzer -> +0 to +25 (capped, §7.10)
+Graded ALLOW / REVIEW / BLOCK evidence + layer availability + candidates
     |
-    v
-Image-text + category agreement (worker; requires ML embeddings)
-  - CLIP image<->title cosine < 0.20 (strong band) -> IMAGE_TEXT_MISMATCH (+15)
-      (weak band 0.20-0.30 -> +0, shadow-logged; generic/short titles skipped)
-  - MobileNet predicted != chosen, confidence >= 0.5 -> CATEGORY_MISMATCH (+10)
-      (also widens the pHash probe to the suggested category)
-    |
-    v
-Platform-wide CLIP vector scan (worker; cross-seller, any category)
-  - top-K CROSS_CATEGORY_SCAN_K = 50, crossCategory = true
-  - cosine >= CROSS_CATEGORY_SIM_THRESHOLD = 0.93 AND pHash did NOT fire
-      -> CROSS_CATEGORY_IMAGE_REPOST (+20)
-    |
-    v
-Listing velocity (behavioral; single indexed 24h count)
-  - >= 5 in 24h from an account < 7 days old -> +15
-  - >= 10 in 24h from any account -> +10 (never stacked; larger weight wins)
-    |
-    v
-Aggregate + v1/v2 fusion
-  - v1 only -> fusionMode "v1"
-  - v2 only -> fusionMode "v2"
-  - both    -> max(v1, round(v2*100)), fusionMode "v1+v2-max"
-    |
-    v
-Stored in aiAnalysis.riskAssessment (+ imageHashes / rotationHashes / vflipHash)
+    +--> owner can view / request assessment
+    +--> admin review is audit-logged; listing status is unchanged
 ```
 
-#### Detection Matrix
+#### Four-Layer Duplicate Assessment
 
 | Fraud scenario | Example | Layer | Signal/weight | Empirically validated? |
 |---|---|---|---|---|
-| Reposted exact image | Same image copied verbatim | pHash (6-hash set probe) | `DUPLICATE_IMAGE` (+35) | Yes — 0/276 FP across different-product pairs; threshold 12 retained (`scripts/phash_validation_results.md`). |
-| Mirrored / reflipped repost | Horizontally flipped stolen image | pHash (mirror hash) | `DUPLICATE_IMAGE` (+35); plain-vs-mirror cross-match | Yes — flipped variants: mean Hamming 27.17 / min 16; mirror hash closes the class. |
-| Rotated 90/180/270 repost | Stolen image rotated to evade pHash | pHash (rotation hashes r90/r180/r270) | `DUPLICATE_IMAGE` (+35) | Yes — rotation recall 96/96; stored as `aiAnalysis.rotationHashes`. |
-| Vertical-flip (upside-down) repost | Image flipped on the vertical axis | pHash (vflip hash) | `DUPLICATE_IMAGE` (+35) | Yes — covered by the 6-hash set probe; stored as `aiAnalysis.vflipHash`. |
-| Same product, different angle / lighting / crop | Seller reuses the same physical item with new photos | Stored whole-image vector fingerprint (`cnnFeatures` legacy field) | `VISUAL_PRODUCT_SIMILARITY` (+10 @ >=0.90); (+20 @ >=0.97) | Partially — current worker writer supplies CLIP-backed 512-D vectors; supporting-only, no accuracy benchmark (§7.4). |
-| Same listing text, word-for-word | Description copied verbatim | Text exact-match fast path | `DUPLICATE_DESCRIPTION` (+20) | Yes — fast path skips the similarity scan entirely. |
-| Near-duplicate description, same seller | "iPhone 15 Pro, 256GB" -> "iPhone 15 Pro - 256 GB" | Text near-duplicate (ML cosine / 3-gram Jaccard) | `DUPLICATE_DESCRIPTION` (+20) (cap 100) | Yes — CLIP cosine >= 0.92, else 3-gram Jaccard >= 0.85; text lowercased + whitespace-collapsed first. |
-| Near-duplicate description, other seller (same category) | Same boilerplate reused across sellers | Cross-seller text near-duplicate | `DUPLICATE_DESCRIPTION` (+15) (cap 200) | Yes — same thresholds, same-category scope only. |
-| Off-topic photo (title/photo mismatch) | Titled "iPhone 15 Pro" but the photo shows an unrelated item | CLIP image↔title (worker) | `IMAGE_TEXT_MISMATCH` (+15) | Yes — strong band only (< 0.20); generic/short titles skipped; skipped when ML down (unit tests). |
-| Category disagreement | Listing filed under the wrong category | MobileNet classification (worker) | `CATEGORY_MISMATCH` (+10) | Partial — fires only at MobileNet confidence >= 0.5; also widens the pHash probe to the suggested category. |
-| Same photo re-posted under another category | Stolen image moved to a different category to dodge the same-category pHash gate | Platform-wide CLIP vector scan (worker) | `CROSS_CATEGORY_IMAGE_REPOST` (+20) | Partial — cross-seller top-K scan, crossCategory = true; suppressed when pHash fired; skipped when ML down (unit tests, vectorSearch mocked). |
-| Burst-spamming from a fresh account | Many listings published within 24h | Listing velocity (indexed 24h count) | `LISTING_BURST_NEW_ACCOUNT` (+15, age < 7d) / `LISTING_BURST` (+10) | Yes — thresholds never stack (larger wins); behavioral and capped (unit tests). |
+| Reposted exact, mirrored, or rotated image | Reused image with supported orientation changes | Layer 1: typed pHash variants and transformation-aware Hamming match | Assessment records image-copy evidence; the independent upload gate blocks only at its close-copy threshold | Historical corpus results below apply to the legacy distance-12 test, not the current graded thresholds. |
+| Same product, different angle / lighting / crop | Seller reuses the same physical item with new photos | Layer 2: MobileNetV2 object-centric/whole-image similarity | `physicalItemScore`; REVIEW when strong | Supporting/experimental evidence; no accuracy benchmark (§7.4). |
+| Semantically similar image | Similar-looking listing image, including a different category | Layer 3: CLIP vector search | Similarity >= `CLIP_DUPLICATE_SIMILARITY_THRESHOLD` (default 0.8310) requests REVIEW | Atlas or bounded fallback search; no real-traffic benchmark. |
+| Similar title or description | Text copied with small edits | Layer 4: normalized text + character 3-gram Jaccard | Similarity >= `TEXT_DUPLICATE_SIMILARITY_THRESHOLD` (default 0.85) recorded as evidence | Supporting evidence only; not a standalone block. |
+
+#### Related Fraud-Risk Signals (separate from the four-layer assessment)
+
+These legacy signals continue to contribute to `aiAnalysis.riskAssessment`; their weights and thresholds
+do not define the four-layer duplicate decision.
+
+| Scenario | Legacy signal and risk contribution |
+|---|---|
+| Near-duplicate description | Exact match +20; near-duplicate +20 same seller / +15 other seller in category |
+| Off-topic photo (title/photo mismatch) | `IMAGE_TEXT_MISMATCH` +15; CLIP cosine < 0.20 |
+| Category disagreement | `CATEGORY_MISMATCH` +10 when MobileNet confidence >= 0.5 |
+| Cross-category image repost | `CROSS_CATEGORY_IMAGE_REPOST` +20 from the separate platform-wide CLIP risk scan |
+| Listing burst | New account +15, or any account +10 at the higher listing threshold; weights do not stack |
 
 #### Design Guarantees
 
 1. **Orientation-complete hashing.** Each image contributes a 6-hash set — plain pHash, mirror (flop), r90, r180, r270, and vertical flip (`imageHash.js`) — so a repost cannot evade detection by a cheap flip or rotation. The set is persisted as `imageHashes` (plain + mirror), `rotationHashes`, and `vflipHash` (see §11).
 
-2. **Bounded scans with visible truncation.** Every layer is capped (`DUPLICATE_SCAN_CAP=500`, `VISUAL_SCAN_CAP=200`, `DESC_DUP_SCAN_CAP=100`, `OTHER_SELLER_DESC_SCAN_CAP=200`) and the fraud engine logs when the candidate pool is truncated — silent under-scanning is surfaced, not hidden (§18 item 2).
+2. **Bounded candidate retrieval.** pHash uses typed LSH buckets with an uncovered-record fallback; MobileNet and CLIP searches are bounded. Retrieval mode, indexed hits, uncovered records, and layer availability are stored with the assessment.
 
-3. **No single signal proves fraud.** pHash is a high-precision cheap gate; stored-vector visual similarity is explicitly *supporting-only* (§7.4); scam-text is capped at +25 (§7.10). All signals aggregate in `detectRisk()` and, when both engines are present, fuse via `max(v1, round(v2*100))` (§8.4) — either engine may escalate, neither can downgrade, and never on a single weak signal.
+3. **No single similarity proves fraud.** pHash, MobileNetV2, CLIP, and text evidence remain distinct. MobileNet and text are supporting-only; CLIP may request review but cannot independently block. Duplicate review is separate from listing status and the independent fraud-risk score.
 
 #### Empirical Validation Summary
 
 Numbers below are from `backend/scripts/phash_validation_results.md` (validated on a 24-image corpus: 276 different-product pairs, 120 same-item variant pairs):
 
-- **Threshold retained:** `HASH_SIMILARITY_THRESHOLD = 12` (64-bit DCT pHash) — still the single source of truth for `fraudDetection.js` and the upload/edit duplicate gate.
+- **Legacy corpus threshold:** `HASH_SIMILARITY_THRESHOLD = 12` (64-bit DCT pHash) — corpus figures below describe that validation set; the typed graded duplicate pipeline has separate BLOCK/REVIEW distance thresholds and transform-specific bands.
 - **False positives:** **0 / 276** different-product pairs at distance <= 12; the *closest* different-product pair sits at Hamming distance **16** — a 4-bit margin below the gate.
-- **Same-item recall:** **61 / 120** same-item variant pairs fall within the gate; the remainder are the deliberately "hard" transforms handed to the CNN/text layers.
+- **Same-item recall:** **61 / 120** same-item variant pairs fall within the legacy distance-12 threshold; the remaining pairs were not matched by pHash in this corpus.
 - **Rotation recall:** **96 / 96** rotation cases (90/180/270) matched under the rotation-aware probe set.
 - **Flipped images:** mean Hamming distance between an image and its horizontal flip = **27.17** (minimum **16**); the mirror hash closes this evasion path.
 
@@ -937,17 +929,19 @@ Numbers below are from `backend/scripts/phash_validation_results.md` (validated 
 - **Case 5 — scam-text template.** Off-platform contact + urgency clichés exercise the scam-text signals (§7.10) served from a distinct image.
 - **Case 6 — listing burst (`--with-burst`, `[DEMO]`).** Five rapid listings from a demo account younger than 7 days exercise the behavioral `LISTING_BURST_NEW_ACCOUNT` (**+15**) signal (§7.9). Omitted from the default run so the baseline seed stays clean.
 
-So a single `node scripts/seed.js` run demonstrates the pHash, mirror, stored-vector visual, and text layers feeding one aggregated score. (Redis/BullMQ workers need not be running: the printed scores come from `detectRisk()`; the full CLIP-backed vector signals require the workers and ML service up.) Run `node scripts/seed.js --with-burst` to additionally demonstrate the behavioral listing-velocity layer.
+So a single `node scripts/seed.js` run demonstrates legacy risk signals, not all four persisted duplicate-assessment layers. The four-layer assessment runs in the image worker or through the authenticated duplicate-analysis API; CLIP requires the ML service and Atlas/fallback vector retrieval. Run `node scripts/seed.js --with-burst` to additionally demonstrate the behavioral listing-velocity layer.
 
-#### Live Verification Results (2026-10-16)
+#### Legacy Risk-Flow Verification Results (2026-10-16)
 
 The intended live environment is MongoDB + Redis + the image/price workers +
 the ML service. On this verification host, Docker Desktop was not running, so
 MongoDB/Redis and BullMQ workers could not be started. The values below are
 therefore deliberately reported as **not observed**, rather than inferred from
-unit fixtures. The local pricing calculation above was executed directly.
+unit fixtures. These rows describe the legacy risk flow only; they do not
+validate the persisted four-layer assessment. The local pricing calculation
+above was executed directly.
 
-| Case | Signal | Observed riskScore | Status |
+| Case | Legacy risk signal | Observed riskScore | Status |
 |---|---|---:|---|
 | Cross-seller same image | `DUPLICATE_IMAGE` (+35) | Not observed | BLOCKED — Docker daemon unavailable |
 | Horizontally flipped image | mirror pHash, `DUPLICATE_IMAGE` (+35) | Not observed | BLOCKED — Docker daemon unavailable |
@@ -957,16 +951,16 @@ unit fixtures. The local pricing calculation above was executed directly.
 | Different products, same category | no duplicate signal | Not observed | BLOCKED — worker unavailable |
 | Exact / near-duplicate text | `DUPLICATE_DESCRIPTION` (+20) | Not observed | BLOCKED — worker unavailable |
 
-The worker persistence path was corrected during this verification: visual
-similarity now persists `possible_duplicate_image` in
-`riskFactorCategories` alongside its score and raw factor, so the owner-facing
-`AIAnalysisPanel` renders the signal instead of silently hiding it.
+The worker persistence path was corrected during this verification: legacy visual
+similarity persists `possible_duplicate_image` in `riskFactorCategories`
+alongside its score and raw factor, so the owner-facing `AIAnalysisPanel`
+renders the signal instead of silently hiding it.
 
 ### 7.12 Multi-Object Image Handling
 
 **Files:** `backend/src/services/imageClassifier.js` (detection + crops), `backend/src/workers/imageProcessor.js` (persistence + primary), `backend/src/controllers/productController.js` (`PUT primaryObjectIndex`), `frontend/src/pages/SellProduct.jsx` (overlays + picker)
 
-Sellers often photograph several items together (a desk lot, a "bundle" photo). Classifying the whole frame can mislabel the listing; when multiple objects are found, the primary crop drives the listing-level category. The stored whole-image vector still represents the full frame, and the production fingerprint query does not currently load crop embeddings. The multi-object path handles classification and crop storage per cover image:
+Sellers often photograph several items together (a desk lot, a "bundle" photo). Classifying the whole frame can mislabel the listing; when multiple objects are found, the primary crop drives the listing-level category. The legacy fraud-risk fingerprint compares the stored whole-image vector, while the separate four-layer duplicate assessment can load and compare the selected crop embedding (§7.11). The multi-object path handles classification and crop storage per cover image:
 
 ```
 Cover image buffer
@@ -1007,15 +1001,15 @@ risk but can never alone reach `high` or auto-flag a seller.
 
 | # | Algorithm | Domain | Purpose | Where Implemented | Key Parameters | Validation Status |
 |---|---|---|---|---|---|---|
-| 1 | **DCT Perceptual Hashing (pHash, 64-bit)** | Image | Exact / near-exact duplicate detection | `backend/src/services/imageHash.js` → `perceptualHashFromBuffer()` | Sharp `resize(32,32).grayscale().raw()` → 2D DCT (separable, precomputed `COS_TABLE` — one 32×32 cosine table reused for both axes, 1024 values instead of ~65 000 `Math.cos` calls per image) → top-left **8×8** block (64 lowest frequencies) → median of 64 coeffs → bit = `coeff >= median` → `BigInt('0b'+bits).toString(16).padStart(16)`. Hamming ≤ **12** (`HASH_SIMILARITY_THRESHOLD`) | **Validated** on a 24-image corpus: 0/276 false positives on different-product pairs (closest at distance **16**); 61/120 same-item variants within 12 (`backend/scripts/phash_validation_results.md`) |
-| 2 | **Hamming Distance** | Image | Similarity metric between two 64-bit pHashes | `imageHash.js` → `hammingDistance()`, `similarity()` | Hex-to-binary conversion → differing-bit count. Missing operand → **64**. Wrong-length value → **null** from `hammingDistance()`; `similarity()` maps that to 0. The SHA-256 fallback is also **16 hex chars**, so it passes the length check and is compared as if it were pHash. `similarity = max(0, 1 − d/64)` | Unit-tested (`backend/src/__tests__/fraud.test.js`); corpus result applies to DCT pHashes, not fallback values |
+| 1 | **DCT Perceptual Hashing (pHash, 64-bit)** | Image | Exact / near-exact duplicate detection | `backend/src/services/imageHash.js` → `perceptualHashFromBuffer()` | Sharp `resize(32,32).grayscale().raw()` → 2D DCT (separable, precomputed `COS_TABLE` — one 32×32 cosine table reused for both axes, 1024 values instead of ~65 000 `Math.cos` calls per image) → top-left **8×8** block (64 lowest frequencies) → median of 64 coeffs → bit = `coeff >= median` → `BigInt('0b'+bits).toString(16).padStart(16)`. Graded assessment blocks at distance **≤6**, reviews through **12** (`DUPLICATE_BLOCK_DISTANCE`, `HASH_SIMILARITY_THRESHOLD` / `DUPLICATE_REVIEW_DISTANCE`); legacy risk scoring uses its own `HASH_SIMILARITY_THRESHOLD` band | **Legacy threshold validated** on a 24-image corpus: 0/276 false positives on different-product pairs (closest at distance **16**); 61/120 same-item variants within 12 (`backend/scripts/phash_validation_results.md`) |
+| 2 | **Hamming Distance** | Image | Similarity metric between two 64-bit pHashes | `imageHash.js` → `hammingDistance()`, `similarity()` | Hex-to-binary conversion → differing-bit count. Missing operand → **64**. Wrong-length or non-pHash values are skipped before comparison; `hammingDistance()` returns **null** for invalid hashes. `similarity = max(0, 1 − d/64)` | Unit-tested (`backend/src/__tests__/fraud.test.js`); corpus result applies to DCT pHashes, not fallback values |
 | 3 | **Multi-Hash Set Probing** (plain / mirror / r90 / r180 / r270 / vflip) | Image | Anti-evasion against flips & rotations | `imageHash.js` → hash functions, `orientationHashesFromBuffer()`; `fraudDetection.js` → `collectHashSet()` | Plain and mirror hashes are computed separately; r90/r180/r270/vflip are computed in parallel. Full cross-product probe of upload set vs stored set. Persisted as `aiAnalysis.imageHashes` (plain+mirror), `rotationHashes`, `vflipHash` | **Validated**: set-based coverage **96/96** on exact transforms; plain-only mean Hamming 27.2–29.6 (1–4/24 caught) |
-| 4 | **MobileNet v2 (TF.js, ImageNet-pretrained)** | Image | Category classification; per-object crop embedding | `backend/src/services/imageClassifier.js` → `loadModel()`, `classifyImage()`, `embedBuffer()` | `mobilenet.load({version:2, alpha:1.0})`; Sharp → 224×224 RGB, raw 0-255 float tensor; `classify(tensor, 10)`; ~130 ImageNet-label mappings; confidence capped **0.95**. `infer(tensor, true)` produces crop embeddings. The schema comment calls whole-image `cnnFeatures` 1280-D MobileNet, but the worker actually stores the ML service's **512-D `/extract-cnn` output** there | Unit/smoke-tested. **No accuracy benchmark** — ImageNet pretrained, never fine-tuned |
-| 5 | **Cosine Similarity on CNN-named image embeddings** | Image | Same-product appearance fingerprinting | `backend/src/services/productFingerprint.js` → `cosineSimilarity()`, `compareProductFingerprints()` | Despite the legacy field name, whole-image vectors currently come from `/extract-cnn` and are 512-D CLIP embeddings when OpenCLIP is loaded. Crosswise image-pair cosine; strongest valid single pair drives the threshold while `aggregateSimilarity` separately reports the mean of per-image best matches. ≥ **0.90** → +10; ≥ **0.97** → +20; candidate cap **200** | **Supporting-only by design**; no accuracy benchmark |
-| 6 | **Aggregate Fingerprinting** | Image | One representative vector per listing | `productFingerprint.js` → `buildProductFingerprint()` | Unit-normalised mean of same-length `images[].cnnFeatures` (512-D from current `/extract-cnn` writer). The helper can append a primary crop embedding without averaging it into the whole-image mean, but the production candidate query does not select `detectedObjects`, so crop vectors are not used in that scan | Supporting-only; unit-tested |
+| 4 | **MobileNet v2 (TF.js, ImageNet-pretrained)** | Image | Category classification; whole-image and per-object crop features | `backend/src/services/imageClassifier.js` → `loadModel()`, `classifyImage()`, `extractMobileNetFeatures()` | `mobilenet.load({version:2, alpha:1.0})`; Sharp → 224×224 RGB, raw 0-255 float tensor; `classify(tensor, 10)`; `infer(tensor, true)` supplies local intermediate features stored in `images[].cnnFeatures` | **No accuracy benchmark** — ImageNet pretrained, never fine-tuned |
+| 5 | **MobileNet cosine similarity** | Image | Physical-item similarity across listings | `backend/src/services/duplicatePipeline.js` → `findBestPhysicalMatch()`; `productFingerprint.js` | Object-centric crop comparison with whole-image fallback; different embedding lengths are not mixed. High similarity is supporting evidence and cannot block without corroboration | Experimental; no accuracy benchmark |
+| 6 | **Aggregate Fingerprinting** | Image | Compare listing vectors | `productFingerprint.js` → `buildProductFingerprint()` | Unit-normalised mean of compatible per-image MobileNet vectors; CLIP vectors remain in `product.embedding` and use the separate vector-search layer | Supporting-only; unit-tested |
 | 7 | **COCO-SSD Object Detection (TF.js)** | Image | Multi-object localisation, per-object crops, primary product selection | `backend/src/services/imageClassifier.js` → `loadDetector()`, `detectObjects()`, `analyzeDetectedObjects()` | `cocoSsd.load({base:'mobilenet_v2'})`; long edge capped at **800**; score **≥0.5**; greedy NMS drops boxes with IoU **>0.6**; at most **8** crops; **0.10** padding per side; each crop gets MobileNet classification and `infer(tensor,true)` embedding (dimension returned by the model) | Best-effort; no COCO mAP benchmark; **80 COCO classes only** |
-| 8 | **CLIP ViT-B/32 (OpenCLIP)** | Image + Text | Joint image/text embeddings for semantic comparisons | `ml-service/models/clip_model.py` (+ `pipeline/embedding_cache.py`) | `ViT-B-32` / `laion2b_s34b_b79k` via `open_clip`, CUDA if available; when loaded, image/text outputs are L2-normalised **512-D** vectors. Uses include image↔title mismatch **<0.20** (+15) and cross-category repost **≥0.93**, top-K **50** (+20). Cache cap **4096**, keys are 32-hex-character SHA-256 prefixes. OpenCLIP failure still returns deterministic 512-D image-statistics and token-hash fallbacks, which are not a learned joint space | v2 duplicate threshold **0.8174** was selected at 2% FPR on the adversarial set; other thresholds and real-traffic accuracy are **not validated on real traffic** |
-| 9 | **CLIP Text Embeddings** | Text | Near-duplicate description detection (preferred path) | `backend/src/services/mlClient.js` → `getTextEmbedding()`, `fraudDetection.js` → `findBestTextMatch()` | `POST /text-embed` per candidate (5s timeout) → cosine ≥ **0.92** (`TEXT_SIMILARITY_ML_THRESHOLD`); same-seller **+20**, other-seller same-category **+15**; caps `DESC_DUP_SCAN_CAP`=**100** / `OTHER_SELLER_DESC_SCAN_CAP`=**200**; ML health cached `DESC_DUP_ML_HEALTH_TTL_MS`=30s | Unit-tested; frozen general-purpose encoder, **not a fraud model** |
+| 8 | **CLIP ViT-B/32 (OpenCLIP)** | Image + Text | Joint image/text embeddings for semantic comparisons | `ml-service/models/clip_model.py` (+ `pipeline/embedding_cache.py`) | `ViT-B-32` / `laion2b_s34b_b79k` via `open_clip`, CUDA if available; when loaded, image/text outputs are L2-normalised **512-D** vectors. The four-layer duplicate assessment uses configurable threshold `CLIP_DUPLICATE_SIMILARITY_THRESHOLD` (default **0.8310**); separate legacy risk signals use their own thresholds. Cache cap **4096**. OpenCLIP fallback vectors are not a learned joint space | Thresholds and real-traffic accuracy are **not validated on real traffic** |
+| 9 | **CLIP Text Embeddings** | Text | Optional image/title and legacy risk comparisons | `backend/src/services/mlClient.js` → `getTextEmbedding()`, `fraudDetection.js` | `POST /text-embed` is separate from the four-layer duplicate assessment, whose text layer uses normalized character 3-gram Jaccard at **0.85**. The embedding is a frozen general-purpose encoder, **not a fraud model** |
 | 10 | **Character 3-gram Jaccard Similarity** | Text | ML-down fallback for text similarity | `backend/src/services/textSimilarity.js` → `charNgramJaccard()` | `n=3` overlapping grams over `normalizeText()` (lowercase + whitespace collapsed); both empty → 1, one empty → 0; threshold **≥ 0.85** (`TEXT_SIMILARITY_NGRAM_THRESHOLD`); strings shorter than n yield the whole string as one gram | Unit-tested; lexical overlap only |
 | 11 | **LightGBM (gradient-boosted trees)** | Fraud | v2 fraud classifier on 14 engineered features | `ml-service/pipeline/fraud_v2.py` → `CalibratedFraudClassifier` | 14 features in fixed `FEATURE_ORDER`; training uses `objective=binary`, `learning_rate=0.05`, `num_leaves=31`, `min_child_samples=20`, `feature_fraction=0.9`, `bagging_fraction=0.8`/`bagging_freq=1`, **300 rounds**, `scale_pos_weight=max(1.0, n_neg/max(1,n_pos))`. Artifact thresholds flag **0.95** / review **0.475** override env defaults **0.60/0.30**. Default `ML_PIPELINE_V2=0` serves legacy; `shadow` serves legacy and logs v2 | **Synthetic eval only**: AUC-ROC **0.888**, recall **0.56** @ flag 0.95 (`ml-service/eval/RESULTS.md` — "DATA IS SYNTHETIC") |
 | 12 | **Isotonic Regression (attempted sigmoid fallback)** | Fraud | Calibrate the raw LightGBM score | `ml-service/training/train_fraud_v2.py` + `fraud_v2.CalibratedFraudClassifier.predict_proba()` | Isotonic fit uses `out_of_bounds="clip"`, `y_min=0`, `y_max=1`. Training fallback fits `LogisticRegression` on raw scores, but inference calls `.predict([raw])`; sklearn rejects that 1-D input, the exception is caught, and inference falls back to the raw clipped score rather than a sigmoid probability | Calibration artifact uses a 400-sample synthetic split; **not validated on real outcomes** |
@@ -1076,11 +1070,6 @@ CLIP: POST /embed (cover image) -> 512-d embedding stored on product.embedding
         POST /text-embed (title) -> image<->title cosine (null when ML down)
    |
    v
-ML PRICE: POST /price-estimate with embedding
-  -> legacy by default; v2 kNN quantiles only when enabled
-  -> blendWithMl (ML_BLEND_WEIGHT default 0.7 = 70% ML / 30% local)
-   |
-   v
 ML fraud check: POST /fraud-check with listing + <=100 candidates
   -> legacy by default (ML_PIPELINE_V2=0); shadow logs v2 but returns legacy
   -> v2 response returned only when ML_PIPELINE_V2=1
@@ -1102,10 +1091,11 @@ detectRisk() -> fuseFraudScores() -> aiAnalysis.riskAssessment
 Main-flow riskAssessment write completes (releases background visual check)
   |
   +--> (setImmediate, non-blocking; runs concurrently with main flow)
-      POST /extract-cnn per image -> images[].cnnFeatures (512-D CLIP-backed)
-      -> wait for main-flow write -> assessVisualSimilarity()
-      -> strongest pair cosine >= 0.90 / 0.97, candidate cap 200
-      -> atomic supporting-risk update
+      extract local MobileNetV2 features -> images[].cnnFeatures
+      -> assessVisualSimilarity() supporting risk evidence
+  +--> assessDuplicate()
+      -> pHash + MobileNetV2 + CLIP + text evidence
+      -> persist aiAnalysis.duplicateAssessment (does not change listing status)
   |
   v
 Enqueue priceAnalysisQueue "reprice" (delay 30s)
@@ -1161,34 +1151,20 @@ listing features (category, brand, model, MSRP, yearsUsed, condition,
    v
 LOCAL BASELINE (priceRecommendation.js)
    base = MSRP x (1 - annualRate)^years x brandMult x conditionMult
-          (no MSRP -> IQR-trimmed median of comparables x conditionMult)
+          (no MSRP -> same-condition upper median; else filtered-comparable
+           upper median x conditionMult)
    x cvFactor     = score/100 x 0.4 + 0.6          (maps 0..100 -> 0.6..1.0)
    x damageFactor = max(0.7, 1 - damage/250)
    x 1.06 premium spec boost (pro|max|ultra|plus|premium|256|512|1tb|16gb|32gb)
-  if >=3 total comparables, blend 70/30 with the median of available
-  same-condition comparables (the filtered subset need not itself have 3)
+  when >=3 same-condition comparables exist, blend 70/30 with their upper median
    confidence: 0.5 + 0.20 (MSRP) + 0.10 (comps, MSRP path only)
                     + 0.10 (CV) + 0.05 (damage)   -> clamped to 0.95
    |
    v
-ML ESTIMATE (/price-estimate; v2 path only when enabled)
-  clean + prefer sold comps (>= 3 sold -> pool) -> kNN k=5 from the Node
-  request (service config default 12 if omitted) over the
-   512-d CLIP space (HNSW, category pre-filter) ->
-   log-price features -> LightGBM quantiles q10/q50/q90 ->
-   conformal +/- 0.1303 (80% coverage) -> exp() back to price
-   confidence = 0.6 x countFactor + 0.4 x spreadFactor
-   (confidence < 0.35 or knn_count < 3 -> wide range, suggestedPrice null)
-   |
-   v
-BLEND (mlClient.blendWithMl, weight = ML_BLEND_WEIGHT, default 0.7)
-   recommended = local x (1-w) + ml x w      min/max blended the same way
-   both sides always contribute; one side missing -> the other is used as-is
-   source: 'hybrid' | 'ml-service' | 'heuristic'
-   |
-   v
-OUTPUT: recommendedPrice, minPrice/maxPrice (+/-15%), p25/p75,
-        confidence, factors[], explanation
+OUTPUT (marketplace paths): deterministic heuristic recommendation,
+   +/-15% range, confidence, factors[], explanation, structured breakdown
+   ML price endpoints remain available to the ML service but do not override
+   or blend into marketplace recommendations.
 ```
 
 #### PART C — How Each Algorithm Is Achieved
@@ -1205,13 +1181,10 @@ decided by Hamming distance ≤ 12 in `detectRisk()` (§7.2, §7.11). *Limitatio
 mild transforms — a 5% crop shifts the whole low-frequency structure (mean distance 16.83 in the
 validation corpus), so recall on modified same-item copies is 61/120, not 100%.
 
-**2. Hamming Distance** — *Purpose:* compare two 64-bit pHash values. *How:* both hex strings are
-converted to 64-bit binary via `BigInt`, then differing bit positions are counted; `similarity()` returns
-`max(0, 1 − d/64)`. A missing operand returns 64; a wrong-length value returns `null` from
-`hammingDistance()` (and 0 from `similarity()`). The Sharp-unavailable SHA-256 fallback is exactly 16
-hex characters, so it passes the length check and is compared as if it were pHash (§7.2, §7.11, §18
-item 3). *Limitation:* there is no fallback-type marker, so such values can yield arbitrary Hamming
-distances.
+**2. Hamming Distance** — *Purpose:* compare two typed 64-bit pHash values. *How:* differing bit
+positions are counted; the duplicate pipeline checks hash type and skips SHA-256 fallback values before
+Hamming comparison (§7.2, §7.11, §18 item 3). *Limitation:* transformed or re-photographed copies can
+still fall outside the configured pHash distances.
 
 **3. Multi-Hash Set Probing** — *Purpose:* close cheap flip/rotation evasion paths. *How:* the worker
 computes plain and horizontal-mirror hashes separately; `orientationHashesFromBuffer()` computes the
@@ -1224,32 +1197,25 @@ the same Sharp pipeline — the 96/96 coverage figure assumes no intermediate re
 at a different angle needs the CNN layer instead.
 
 **4. MobileNet v2 (TF.js)** — *Purpose:* classify images into marketplace categories and produce
-per-object crop embeddings. *How:* `mobilenet.load({version:2, alpha:1.0})` is loaded by the image-classifier service; images are
-Sharp-resized to 224×224, `removeAlpha()`-ed, converted to a `tf.tensor3d([224,224,3])` float tensor of
-**raw** 0-255 pixels (the model normalises internally — pre-dividing by 255 collapses the effective input
-to near-black and yields near-uniform predictions), classified `topK=10`, and ImageNet labels map to the
-category taxonomy via ~130 hand-authored substring mappings. `infer(tensor,true)` supplies embeddings
-for detected crops; its returned dimension is not checked at this call site. Separately, the worker stores
-the ML service's 512-D `/extract-cnn` output in the legacy `cnnFeatures` field, not MobileNet output
-(§7.3, §7.12). *Limitation:* ImageNet labels cover only learned classes and the crop embeddings do not
+whole-image and per-object intermediate features. *How:* `mobilenet.load({version:2, alpha:1.0})`
+is loaded by the image-classifier service; images are Sharp-resized to 224×224, `removeAlpha()`-ed,
+converted to a `tf.tensor3d([224,224,3])` float tensor of **raw** 0-255 pixels, and classified
+`topK=10`. The worker extracts local MobileNetV2 features into `images[].cnnFeatures`; detected
+object crops also retain their MobileNet embeddings. CLIP embeddings are stored separately in
+`product.embedding`. *Limitation:* ImageNet labels cover only learned classes and the features do not
 identify a particular physical item.
 
-**5. Cosine Similarity on CNN-named image embeddings** — *Purpose:* compare visual vectors across listings.
-*How:* whole-image `cnnFeatures` are currently 512-D CLIP vectors supplied by `/extract-cnn`; for each
-image of listing A the strongest cosine against **any** image of listing B is kept, `aggregateSimilarity` is
-the mean of those best matches, and the strongest single-pair value drives the signal. Cosine is computed
-directly (dot / product of norms) and clamped to [0,1] because negative cosine carries no positive
-similarity meaning; invalid or length-mismatched vectors return `null` and are skipped. The scan is
-bounded by `VISUAL_SCAN_CAP`=200 and fires `VISUAL_PRODUCT_SIMILARITY` at ≥0.90 (+10) or ≥0.97 (+20)
-(§7.4, §7.9). *Limitation:* two sellers legitimately owning the same model also score high — hence
-supporting-only, never proof.
+**5. MobileNet cosine similarity** — *Purpose:* compare physical-item appearance across listings.
+*How:* the duplicate assessment compares object-centric MobileNet crop vectors and falls back to
+whole-image MobileNet vectors when crop pairs are unavailable. Invalid or length-mismatched vectors
+are skipped. A strong match is supporting evidence; it cannot block without non-visual corroboration.
+*Limitation:* two sellers legitimately owning the same model may score high, and no accuracy benchmark
+is available.
 
-**6. Aggregate Fingerprinting** — *Purpose:* represent a multi-image listing with a normalized mean.
-*How:* `buildProductFingerprint()` averages same-length per-image `cnnFeatures` (currently 512-D CLIP
-vectors) and L2-normalizes the mean. Its helper can append the primary crop embedding as a separate
-comparison vector, but `assessVisualSimilarity()` does not select `detectedObjects`, so production scans
-currently use whole-image vectors only (§7.4, §7.12). *Limitation:* averaging can wash out a distinctive
-photo, and the stored field name does not identify the model that produced the vector.
+**6. Aggregate Fingerprinting** — *Purpose:* represent compatible whole-image MobileNet vectors with
+a normalized mean. *How:* `buildProductFingerprint()` averages same-length `images[].cnnFeatures` and
+L2-normalizes the mean; CLIP embeddings are kept separate in `product.embedding`. *Limitation:*
+averaging can wash out a distinctive photo.
 
 **7. COCO-SSD Object Detection (TF.js)** — *Purpose:* classify a bundle photo by its primary detected
 item and produce per-object crops/embeddings; the live whole-image fingerprint scan still compares the
@@ -1275,21 +1241,16 @@ and the backend platform-wide scan at cosine **≥ 0.93**, top-K 50, for `CROSS_
 (+20), suppressed when pHash already fired (§7.9, §7.11, §8.1). *Limitation:* the loaded encoder is
 general-purpose, and the deterministic fallback is not jointly trained or semantically aligned.
 
-**9. CLIP Text Embeddings** — *Purpose:* catch "same description, two words changed" when the exact-match
-fast path missed. *How:* `mlClient.getTextEmbedding()` posts each normalized candidate to `/text-embed`
-(5s timeout); ML health is cached for 30s. Cosine ≥ **0.92** is a match; the 3-gram path is selected if
-the service or embedding calls are unavailable. Scope: own active listings first (cap 100, +20), then
-other sellers in the same category (cap 200, +15) (§7.9, §7.11). *Limitation:* health does not verify
-that OpenCLIP loaded, so deterministic token-hash fallback vectors may be used in place of semantic
-embeddings; full paraphrases evade either method, and neither detects scam intent.
+**9. CLIP Text Embeddings** — *Purpose:* optional image/title comparison and legacy text-risk
+signals. The four-layer duplicate assessment does **not** rely on CLIP text embeddings; its text layer
+uses character 3-gram Jaccard below. *Limitation:* the encoder is general-purpose, and fallback token
+vectors are not a learned shared semantic space.
 
-**10. Character 3-gram Jaccard Similarity** — *Purpose:* a zero-dependency similarity measure that keeps
-working when the ML service is down. *How:* `charNgramJaccard()` builds the *set* of overlapping
-3-character grams of both normalised strings and returns `|A ∩ B| / |A ∪ B|`; the shortcut rules are
-both-empty → 1 and one-empty → 0. The threshold is **0.85**, above the CLIP threshold because character
-overlap is noisier than semantic similarity. It is the fallback path only, and every factor string reports
-which method produced the match (§7.9, §7.11). *Limitation:* purely lexical — synonyms and rewording
-score low, and the same generic boilerplate phrased differently is invisible to it.
+**10. Character 3-gram Jaccard Similarity** — *Purpose:* supporting title/description similarity in
+the four-layer duplicate assessment. *How:* `charNgramJaccard()` builds the *set* of overlapping
+3-character grams of normalized text and returns `|A ∩ B| / |A ∪ B|`; both-empty → 1 and one-empty → 0.
+The duplicate assessment threshold is **0.85**. *Limitation:* purely lexical — synonyms and substantial
+rewording score low.
 
 **11. LightGBM (gradient-boosted trees)** — *Purpose:* replace the hand-weighted v1 rule engine with a
 model that learns signal interactions. *How:* a `lgb.Booster` loaded from `models_saved/fraud_v2.txt`
@@ -1650,10 +1611,10 @@ Triggered when a new product is created. Full processing pipeline:
 3. Run MobileNet category classification (+ COCO-SSD multi-object crops, §7.12)
 4. Assess condition score (brightness / contrast / sharpness)
 5. Assess damage score (edge density analysis)
-6. Call `/extract-cnn` per image (currently CLIP-backed 512-D vectors stored under legacy `cnnFeatures`, background)
+6. Extract local MobileNetV2 features for `images[].cnnFeatures`
 7. Call ML service for CLIP embedding (stored on `product.embedding`)
-8. Blend the local price heuristic with the ML quantile estimate
-9. Compute visual fingerprint similarity against candidates (supporting-only)
+8. Compute visual fingerprint similarity against candidates (supporting-only)
+9. Assess four duplicate evidence layers and persist `duplicateAssessment`
 10. Run description exact/near-duplicate, scam-text, image-text, category-agreement,
     cross-category and listing-velocity signals, then unified fraud risk scoring + v1/v2 fusion
 11. Update `product.aiAnalysis` in MongoDB
@@ -1668,10 +1629,8 @@ Triggered on product creation (and by a periodic stale-price sweep):
 
 1. Fetch comparable listings in same category (`status: 'sold'`, newest 20)
 2. Run local price recommendation (depreciation + condition + comparables)
-3. Call ML service for quantile price estimate (if ML service available)
-4. Blend both estimates with the same `ML_BLEND_WEIGHT` rule as the upload worker, so a later
-   local-only recompute never clobbers the ML-informed price
-5. Update `product.aiAnalysis.priceRecommendation` in MongoDB (adds a `refinedAt` timestamp)
+3. Persist the deterministic heuristic and its structured breakdown in MongoDB
+   (adds a `refinedAt` timestamp)
 
 ### Queue Behavior
 
@@ -1810,9 +1769,10 @@ REDIS_URL=redis://localhost:6379
 # ─────────────── ML Service ───────────
 # Optional in dev — falls back to heuristic analysis when unavailable
 ML_SERVICE_URL=http://localhost:8000
-# Blends local heuristic price with ML-service estimate (0-1, 0.7 = 70% ML)
-ML_BLEND_WEIGHT=0.7
-
+# Optional: Local file path to cached MobileNet weights (e.g., file:///path/to/mobilenet)
+# Avoids ~35s network fetch on first backend boot. Model must be compatible with
+# @tensorflow-models/mobilenet v2.1.1 (TF.js GraphModel format).
+MOBILENET_MODEL_URL=
 # ─────────────── Cloudinary ───────────
 # Required for image upload to work
 CLOUDINARY_CLOUD_NAME=your_cloud_name
@@ -1826,8 +1786,8 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_PUBLISHABLE_KEY=pk_test_...
 
 # ─────────────── ML Thresholds ────────
-# pHash Hamming-distance duplicate threshold — single source of truth, read by
-# fraudDetection.js AND the upload/edit duplicate gate (constants.js)
+# Legacy fraud-risk pHash threshold and graded-assessment REVIEW distance.
+# The graded close-copy BLOCK distance is separately configured by DUPLICATE_BLOCK_DISTANCE.
 HASH_SIMILARITY_THRESHOLD=12
 # Visual stored-vector similarity tiers — medium = supporting signal,
 # strong = very strong similarity (still supporting-only in the fraud engine)
@@ -2131,6 +2091,10 @@ npm run test:coverage
 
 # Run in watch mode (re-runs on file changes)
 npm run test:watch
+
+# Focused duplicate detection test suite
+cd backend
+npx jest --testPathPattern="duplicatePipeline|same-seller|hash-authority|product-edit|products|fraud|identity"
 ```
 
 ### Test Stack
@@ -2145,6 +2109,21 @@ Test files are located in `backend/src/__tests__/`.
 
 > The backend automatically skips `dotenv` loading and env validation when `NODE_ENV=test`, allowing tests to inject their own environment variables without conflicting with a `.env` file.
 
+### Duplicate Detection Test Results (Latest Run)
+
+| Test Suite | Tests | Status |
+|---|---|---|
+| `duplicatePipeline.test.js` | 26 | ✅ PASS |
+| `same-seller-duplicate.test.js` | 6 | ✅ PASS |
+| `hash-authority.test.js` | 4 | ✅ PASS |
+| `product-edit-verification.test.js` | 10 | ✅ PASS |
+| `products.test.js` | 51 | ✅ PASS |
+| `fraud.test.js` + `fraudFusion.test.js` | 10 | ✅ PASS |
+| `identity.test.js` | 20 | ✅ PASS |
+| **TOTAL** | **127** | **✅ ALL PASS** |
+
+Frontend tests: 8 test files, 70 tests (core marketplace functionality passing).
+
 ---
 
 ## 18. Theoretical Limitations & Mitigations
@@ -2154,17 +2133,17 @@ This section is an honest inventory of the theoretical bounds the fraud/identity
 | # | Theoretical Limitation | Practical Impact | Mitigation in Codebase |
 |---|---|---|---|
 | 1 | pHash is not a perceptual proof; re-encoded or photographed copies diverge from a stored hash | Real-world duplicates can score below the similarity threshold | 6-hash set probing (plain/mirror/r90/r180/r270/vflip) covers exact-same-pipeline transforms 96/96 in validation; stored-vector similarity and price add supporting signals |
-| 2 | Candidate scans are deliberately bounded (500 duplicates / 200 visual) | Coverage loss on large catalogs; the earliest 200-500 listings monopolize the window | `DUPLICATE_SCAN_CAP` / `VISUAL_SCAN_CAP` env caps + `countDocuments` truncation warning so silent under-scanning becomes visible; HNSW is used only by price v2, not these backend fraud scans |
-| 3 | SHA-256 fallback (Sharp unavailable) is not perceptual but has the same 16-hex length as pHash | It is compared as if it were a DCT hash and can produce arbitrary Hamming distances | Current code has no hash-type marker; fallback typing/skipping is not implemented, so this remains a limitation |
+| 2 | Candidate scans are deliberately bounded | Coverage loss on large catalogs | pHash uses indexed LSH buckets plus an explicit uncovered-document fallback; MobileNet comparisons and CLIP nearest-neighbor retrieval remain capped, and retrieval metadata is stored with the assessment |
+| 3 | SHA-256 fallback (Sharp unavailable) is not perceptual | Those images have no useful pHash evidence | Hash values are typed and non-pHash values are skipped before Hamming comparison; other duplicate layers may still provide evidence |
 | 4 | Rule-based signals must not reveal their own thresholds | Sellers can reverse-engineer exactly what triggers a flag and game it | Factors are generalized into coarse `riskFactorCategories` for buyers/sellers; the precise factor strings (with thresholds) are admin-only |
-| 5 | Statistical price scoring has no ground truth about "fair" market value | Low/above-original price heuristics are approximations | Continuous graduated penalties (ceil-stepped, no cliff), ML kNN `price-estimate` blended via `ML_BLEND_WEIGHT`, and feedback on human decisions |
+| 5 | Statistical price scoring has no ground truth about "fair" market value | Heuristic estimates are approximations, not appraisals | Deterministic depreciation/comparable formula with currency/category/brand/spec filtering, IQR trimming, same-condition blending, and a persisted breakdown; no ML price blending |
 | 6 | Trust metrics can be gamed by a seller listing to accomplices | Concentrated buyer bases inflate sales volume | Sales-concentration ratio caps the sales sub-score when >60% of recent buyers are repeats; only verified-purchase reviews count |
 | 7 | Identifier hashing is hashing, not encryption; known identifiers are still enumerable | A determined adversary could infer that a raw serial is listed | HMAC-SHA256 keyed by a per-deployment `IDENTIFIER_HASH_SALT` (min 32 chars), lazy migration of legacy bare-hash records; verification requires actual device possession |
 | 8 | ML v2 is disabled by default; retraining depends on feedback volume | v2 improvements sit unused unless explicitly enabled | `ML_PIPELINE_V2` / `ML_PIPELINE_SHADOW` flags, drift report at `/pipeline-stats`, and `training/retrain.py` consuming appeal/report outcome feedback |
 | 9 | First backend boot fetches MobileNet weights over the network | Slow (~35s) cold start; offline boot fails warm-up | Failures degrade to local heuristics; neither fraud gating nor listing creation is blocked on the model actually having loaded |
-| 10 | `RemoteMLProvider` (`cvAdapter.js`) is a stub; remote CV inference is deferred | Some CV signals fall back to local heuristics | Explicit stub warning + documented fallback path; whole-image stored vectors currently come from the ML service's CLIP wrapper |
+| 10 | `RemoteMLProvider` (`cvAdapter.js`) is a stub; remote CV inference is deferred | Some CV signals fall back to local heuristics | Explicit stub warning + documented fallback path; MobileNet vectors are extracted locally and CLIP vectors remain in their separate field/search layer |
 | 11 | HNSW ANN nearest-neighbor lookups are approximate | Price v2 can build its kNN features from neighbors that omit true nearest matches | HNSW is used by price v2 retrieval; no recall benchmark exists, and an empty/unavailable index falls back to recency-ordered comparables |
-| 12 | Duplicate/image scans are category-scoped | Cross-category duplicates fall outside the candidate window | Deliberate trade-off for bounded latency; the bounded-scan truncation warning surfaces when the pool is exhausted rather than silently passing. **Mitigations in place:** a confident category mismatch widens the pHash probe to the suggested category (§7.11 scan routing), and the **platform-wide** cross-category CLIP vector scan (top-K `CROSS_CATEGORY_SCAN_K = 50`, `CROSS_CATEGORY_IMAGE_REPOST`, +20) now covers cross-category copies of the *same image*. Platform-wide **pHash** (brute-force Hamming across all categories) remains future work |
+| 12 | Some duplicate evidence searches are category-filtered or bounded | Cross-category matches may be missed by MobileNet/text candidate searches; bounded scans can omit candidates | In the four-layer assessment, pHash candidate retrieval and CLIP vector search are cross-category, while MobileNet and text searches are category-filtered; each search is bounded and records retrieval/availability metadata. The separate legacy fraud-risk pHash scan can be category-scoped and warns when candidate retrieval is truncated. |
 | 13 | Automated flagging can false-positive legitimate listings | Seller friction from a wrong flag | Self-serve appeal flow (owner-only, one pending per product) that clears the flag on approval; approval also records `disputedFactors` so the ML side learns |
 | 14 | Model feedback is driven by human decisions, which are themselves noisy and low-volume | Risk of over-fitting to a tiny, biased feedback set | Only unambiguous decisions are fed back (appeal approved = false positive; resolved product report = confirmed fraud); ml-service attaches an outcome only to an unlabelled `outcome:null` record |
 | 15 | Hash state is duplicated across storage schemas (Product vs ImageUploadRecord) | Schema drift could make mirror-hash gates and probe sets disagree | Upload-time mirror-hash duplicate gate + worker merge-preserve semantics keep the two stores consistent by construction |

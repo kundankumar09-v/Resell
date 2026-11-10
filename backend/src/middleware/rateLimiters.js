@@ -14,4 +14,21 @@ const chatLimiter = isTest ? (req, res, next) => next() : rateLimit({
   message: { success: false, code: 'RATE_LIMIT', message: 'Too many messages. Slow down.' },
 });
 
-module.exports = { productCreateLimiter, chatLimiter };
+const duplicateAnalysisLimiter = isTest ? (req, res, next) => next() : rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { success: false, code: 'RATE_LIMIT', message: 'Too many duplicate analyses. Try again later.' },
+});
+
+const pricingLimiter = isTest ? (req, res, next) => next() : rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { success: false, code: 'RATE_LIMIT', message: 'Too many price recommendations. Try again later.' },
+});
+
+module.exports = {
+  productCreateLimiter,
+  chatLimiter,
+  duplicateAnalysisLimiter,
+  pricingLimiter,
+};

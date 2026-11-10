@@ -1,7 +1,6 @@
 const { Worker } = require('bullmq');
 const queues = require('../queues');
 const Product = require('../models/Product');
-const Category = require('../models/Category');
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
 const { sweepStalePrices } = require('../services/priceSweep');
 
@@ -11,13 +10,19 @@ async function refinePrice(productId) {
   const product = await Product.findById(productId).populate('category');
   if (!product) throw new Error('Product not found');
 
-  const comparables = await Product.find({
+  const comparableFilter = {
     category: product.category?._id,
     status: 'sold',
-  })
+    currencyCode: product.currencyCode || 'USD',
+  };
+  if (product.brand) {
+    const escapedBrand = String(product.brand).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    comparableFilter.brand = new RegExp(`^${escapedBrand}$`, 'i');
+  }
+  const comparables = await Product.find(comparableFilter)
     .sort({ createdAt: -1 })
-    .limit(20)
-    .select('price condition brand model');
+    .limit(100)
+    .select('price condition brand model specifications currencyCode category');
 
   const priceRec = await calculateRecommendedPrice({
     category: product.category,
@@ -29,58 +34,20 @@ async function refinePrice(productId) {
     cvConditionScore: product.aiAnalysis?.conditionScore == null ? null : product.aiAnalysis.conditionScore,
     damageScore: product.aiAnalysis?.damageScore == null ? null : product.aiAnalysis.damageScore,
     specifications: product.specifications,
+    currencyCode: product.currencyCode || 'USD',
     comparableListings: comparables,
   });
 
-  // Same ML blend as imageProcessor — a later local-only recompute must not
-  // silently clobber the ML-informed price the upload worker already stored.
-  let price = priceRec;
-  try {
-    const mlClient = require('../services/mlClient');
-    const primaryUrl = product.images?.[0]?.url;
-    let embedding = null;
-    if (product.embedding && product.embedding.length === 512) {
-      embedding = product.embedding;
-    } else if (primaryUrl) {
-      embedding = await mlClient.getEmbedding(primaryUrl);
-    }
-    const mlPrice = await mlClient.estimatePrice({
-      listing: {
-        title: product.title,
-        brand: product.brand,
-        model: product.model,
-        originalPrice: product.originalPrice,
-        yearsUsed: product.yearsUsed,
-        condition: product.condition,
-        category: product.category?._id,
-      },
-      embedding,
-      imageUrl: primaryUrl,
-      comparables: comparables.map((c) => ({
-        id: c._id.toString(),
-        price: c.price,
-        originalPrice: c.originalPrice,
-        condition: c.condition,
-        category: c.category?.toString(),
-        embedding: c.embedding,
-      })),
-    });
-    if (mlPrice) {
-      price = mlClient.blendWithMl(priceRec, mlPrice);
-    }
-  } catch (err) {
-    console.warn(`[PriceWorker] ML price blend failed, keeping local baseline: ${err.message}`);
-  }
-
   await Product.findByIdAndUpdate(productId, {
     'aiAnalysis.priceRecommendation': {
-      recommendedPrice: price.recommendedPrice,
-      minPrice: price.minPrice,
-      maxPrice: price.maxPrice,
-      confidence: price.confidence,
-      explanation: price.explanation,
-      factors: price.factors,
-      source: price.source,
+      recommendedPrice: priceRec.recommendedPrice,
+      minPrice: priceRec.minPrice,
+      maxPrice: priceRec.maxPrice,
+      confidence: priceRec.confidence,
+      explanation: priceRec.explanation,
+      factors: priceRec.factors,
+      breakdown: priceRec.breakdown,
+      source: priceRec.source,
       generatedAt: product.aiAnalysis?.priceRecommendation?.generatedAt || new Date(),
       refinedAt: new Date(),
     },

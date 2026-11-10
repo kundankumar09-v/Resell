@@ -1,7 +1,4 @@
 const { Worker } = require('bullmq');
-const mongoose = require('mongoose');
-const dotenv = require('dotenv');
-const connectDB = require('../config/db');
 const queues = require('../queues');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
@@ -20,21 +17,9 @@ const {
   assessCategoryAgreement,
   assessCrossCategoryImageRepost,
 } = require('../services/fraudDetection');
-const {
-  typedVariantsFromImages,
-  typedHashSetFromAnalysis,
-  hashIndexFromVariants,
-  mergeVariants,
-} = require('../services/duplicatePipeline');
 const { cosineSimilarity } = require('../services/textSimilarity');
 
 (async () => {
-  // The worker is a standalone process (no server.js) — load env and connect
-  // to MongoDB itself. Without this every Product query buffers until the
-  // 10s Mongoose timeout and all jobs fail. Exit non-zero when either Redis
-  // or MongoDB is unavailable so the restart policy retries.
-  if (process.env.NODE_ENV !== 'test') dotenv.config();
-  await connectDB();
   // The queue module resolves its shared Redis connection asynchronously —
   // wait for it before constructing the BullMQ Worker. Exit non-zero when
   // Redis is unavailable so the container restart policy retries.
@@ -366,7 +351,7 @@ const { cosineSimilarity } = require('../services/textSimilarity');
       // them (data loss on every background run). Merge: keep all existing
       // entries, add the new unique normal + mirror + orientation hashes.
       const stored = await Product.findById(productId)
-        .select('aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash aiAnalysis.hashVariants')
+        .select('aiAnalysis.imageHashes aiAnalysis.rotationHashes aiAnalysis.vflipHash')
         .lean();
       const newHashes = results.flatMap((r) => [r.hash, r.mirrorHash]).filter(Boolean);
       const mergedHashes = [
@@ -382,14 +367,6 @@ const { cosineSimilarity } = require('../services/textSimilarity');
       const mergedVflips = [
         ...new Set([...(stored?.aiAnalysis?.vflipHash || []), ...newVflips]),
       ];
-      // SCRUM-30: typed variant list + LSH buckets. Merged with whatever was
-      // already stored so the edit path's labelled variants (and previous
-      // orientation coverage) survive a re-analysis.
-      const mergedVariants = mergeVariants(
-        typedHashSetFromAnalysis(stored?.aiAnalysis || {}),
-        typedVariantsFromImages(results)
-      );
-      const mergedBuckets = hashIndexFromVariants(mergedVariants).hashBuckets;
 
       const product = await Product.findByIdAndUpdate(
         productId,
@@ -425,8 +402,6 @@ const { cosineSimilarity } = require('../services/textSimilarity');
             imageHashes: mergedHashes,
             rotationHashes: mergedRotations,
             vflipHash: mergedVflips,
-            hashVariants: mergedVariants,
-            hashBuckets: mergedBuckets,
             priceRecommendation: {
               recommendedPrice: finalSuggestedPrice,
               minPrice: finalPriceRange.min,
@@ -533,15 +508,6 @@ const { cosineSimilarity } = require('../services/textSimilarity');
                 ...visual,
                 category: 'possible_duplicate_image',
               });
-              // Cross-seller buyer advisory (Trust panel, evidence phrasing)
-              // plus medium-escalation into the admin flagged queue when a
-              // very strong match coincides with >= 2 other signals. Status
-              // is never touched — neither listing is auto-rejected here.
-              const { applyCrossSellerVisualOutcome } = require('../services/visualAdvisory');
-              await applyCrossSellerVisualOutcome({
-                productId,
-                similarity: visual.similarity,
-              });
             }
 
             const repeatRelist = await assessRepeatRelistPattern({ productId });
@@ -599,21 +565,6 @@ const { cosineSimilarity } = require('../services/textSimilarity');
           fusionMode: fusion.fusionMode,
           assessedAt: new Date(),
         };
-
-        // SCRUM-30: graded duplicate assessment (separate image-copy and
-        // physical-item scores + ALLOW/REVIEW/BLOCK). Persisted beside the
-        // risk assessment. It never changes listing status on its own — a
-        // visual/physical-item match alone is never proof of a duplicate.
-        try {
-          const { assessDuplicate } = require('../services/duplicatePipeline');
-          const assessment = await assessDuplicate({ product });
-          if (assessment) product.aiAnalysis.duplicateAssessment = assessment;
-        } catch (assessmentErr) {
-          console.warn(
-            `[Worker] Duplicate assessment failed for ${productId}:`,
-            assessmentErr.message
-          );
-        }
 
         await product.save();
       } finally {
