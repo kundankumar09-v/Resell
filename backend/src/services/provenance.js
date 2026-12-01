@@ -29,8 +29,8 @@ const VERIFICATION_CODE_TTL_MS = 24 * 60 * 60 * 1000;
  * blacklist status, or that the identifier was read from the physical device.
  */
 const isValidImei = (value) => {
-  const digits = String(value || '').replace(/\\D/g, '');
-  if (!/^\\d{15}$/.test(digits)) return false;
+  const digits = String(value || '').replace(/\D/g, '');
+  if (!/^\d{15}$/.test(digits)) return false;
 
   let sum = 0;
   for (let offset = 0; offset < digits.length; offset += 1) {
