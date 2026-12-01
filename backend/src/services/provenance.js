@@ -22,6 +22,28 @@ const GENESIS_HASH = 'GENESIS';
 // Proof-of-possession verification codes are short-lived (24 hours)
 const VERIFICATION_CODE_TTL_MS = 24 * 60 * 60 * 1000;
 
+
+/**
+ * Validate the 15-digit IMEI check digit (Luhn algorithm).
+ * This validates formatting only; it does NOT prove device ownership,
+ * blacklist status, or that the identifier was read from the physical device.
+ */
+const isValidImei = (value) => {
+  const digits = String(value || '').replace(/\\D/g, '');
+  if (!/^\\d{15}$/.test(digits)) return false;
+
+  let sum = 0;
+  for (let offset = 0; offset < digits.length; offset += 1) {
+    let digit = Number(digits[digits.length - 1 - offset]);
+    if (offset % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0;
+};
+
 // Salt used to key identifier hashes. Read from IDENTIFIER_HASH_SALT;
 // when the env var is absent a constant fallback keeps the service
 // functional locally (developers running without a backend/.env still get
@@ -79,6 +101,9 @@ const normalizeIdentifier = (raw, identifierType) => {
     const digits = cleaned.replace(/\D/g, '');
     if (digits.length !== 15) {
       throw new AppError('IMEI must be exactly 15 digits', 400, 'IDENTIFIER_INVALID');
+    }
+    if (!isValidImei(digits)) {
+      throw new AppError('IMEI checksum is invalid', 400, 'IDENTIFIER_INVALID');
     }
     return digits;
   }
@@ -256,6 +281,7 @@ module.exports = {
   VERIFICATION_CODE_TTL_MS,
   IDENTIFIER_CATEGORY_KEYWORDS,
   normalizeIdentifier,
+  isValidImei,
   hashIdentifier,
   legacyHashIdentifier,
   issueVerificationCode,
