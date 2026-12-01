@@ -7,7 +7,7 @@ const Product = require('../models/Product');
 const Sale = require('../models/Sale');
 const ProductIdentity = require('../models/ProductIdentity');
 const ProvenanceEvent = require('../models/ProvenanceEvent');
-const { verifyProvenanceChain, hashIdentifier } = require('../services/provenance');
+const { verifyProvenanceChain, hashIdentifier, isValidImei } = require('../services/provenance');
 
 const extractToken = (res) => {
   const setCookie = res.headers['set-cookie'] || [];
@@ -382,6 +382,63 @@ describe('Product Identity & Provenance', () => {
       expect(res.body.code).toBe('IDENTIFIER_INVALID');
       // No identity was created for the invalid request
       expect(await ProductIdentity.countDocuments({})).toBe(0);
+    });
+
+
+    it('rejects a 15-digit IMEI with an invalid Luhn checksum', async () => {
+      const invalidImei = '356938035643808';
+      expect(isValidImei(invalidImei)).toBe(false);
+
+      const res = await createListing(sellerToken, {
+        identifier: invalidImei,
+        identifierType: 'imei',
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('IDENTIFIER_INVALID');
+      expect(await ProductIdentity.countDocuments({})).toBe(0);
+    });
+
+    it('accepts two sellers listing the same phone model with different valid IMEIs', async () => {
+      const sharedSpecifications = [
+        { key: 'Colour', value: 'Black' },
+        { key: 'Storage', value: '256GB' },
+      ];
+
+      const first = await createListing(sellerToken, {
+        model: 'iPhone 14 Pro',
+        identifier: RAW_IMEI,
+        identifierType: 'imei',
+        specifications: sharedSpecifications,
+        images: threeImages({
+          url: 'https://example.com/device-a.jpg',
+          publicId: 'device-a',
+          hash: 'bbbbbbbb11111111',
+        }),
+      }).expect(201);
+
+      const second = await createListing(otherSellerToken, {
+        model: 'iPhone 14 Pro',
+        identifier: '490154203237518',
+        identifierType: 'imei',
+        specifications: sharedSpecifications,
+        images: threeImages({
+          url: 'https://example.com/device-b.jpg',
+          publicId: 'device-b',
+          hash: 'cccccccc22222222',
+        }),
+      }).expect(201);
+
+      expect(first.body.product._id).not.toBe(second.body.product._id);
+
+      const identities = await ProductIdentity.find({
+        identifierType: 'imei',
+      }).sort({ createdAt: 1 });
+
+      expect(identities).toHaveLength(2);
+      expect(identities[0].identifierHash).not.toBe(identities[1].identifierHash);
+      expect(identities[0].currentOwnerId.toString()).toBe(seller._id.toString());
+      expect(identities[1].currentOwnerId.toString()).toBe(otherSeller._id.toString());
     });
 
     it('rejects an invalid identifier/category combination (VIN for a phone category)', async () => {
