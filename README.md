@@ -76,11 +76,7 @@ cd backend && npm run seed -- --force
 
 | Feature | Description |
 |---|---|
-<<<<<<< HEAD
-| **Image Fraud Detection** | Four evidence layers: orientation-aware pHash, MobileNetV2 feature similarity, CLIP vector search, and supporting title/description similarity; these signals remain separately auditable |
-=======
 | **Image Fraud Detection** | Multi-layer pipeline: 6-hash pHash probing, CLIP-backed whole-image vector matching, cross-category CLIP search, feature-flagged LightGBM fraud pipeline, and the DupDetect v2 microservice (Meta SSCD copy detection + 256-bit PDQ + 2-signal cross-seller gating + repost-after-delete tombstones) |
->>>>>>> cd067ccbc1f55e4b66cfe4d2fb21b1e76245ead2
 | **Product Identity** | Serial / IMEI / VIN registry with cryptographic possession verification and provenance chain |
 | **AI Price Recommendation** | Deterministic depreciation heuristic + comparable listings + visual condition/damage adjustments, with an interpretable breakdown |
 | **MobileNet Auto-Category** | Automatic product category suggestion from uploaded images |
@@ -97,8 +93,48 @@ cd backend && npm run seed -- --force
 
 | Feature | Status |
 |---|---|
-| Duplicate Detection | ✅ code-path verified; live worker verification pending a running Docker daemon |
-| Price Recommendation | ✅ local-engine formula verified; ML-worker verification pending a running Docker daemon |
+| Duplicate Detection | ✅ Docker live verification passed: pHash D4 variants, adversarial crop, persisted tombstone, and identifier signals |
+| Price Recommendation | ✅ local engine and Docker ML/price worker path exercised; live recommendation quality is model/data dependent |
+| **Frontend: Theme persistence** | ✅ Fixed — `ThemeContext` now writes resolved initial theme to `localStorage` on init (`theme-call.test.jsx` passes) |
+| **Backend: MobileNet cold start** | ⚠️ ~35s network fetch on first boot; degrades to heuristics (no block on listing) |
+| **Backend: RemoteMLProvider** | 🔧 Stub — always falls back to local CV heuristics; real remote integration deferred |
+| **Admin Panel** | 🚫 Deferred — no routes, pages, or RBAC implemented |
+| **Stripe Checkout** | ⚠️ Optional — disabled without keys; webhook/order fulfillment untested in CI |
+| **Multi-Currency UI** | ⚠️ Partial — backend scheduler exists; buyer-currency display & checkout conversion not fully wired |
+| **ML Service (Python)** | 🚫 Out of scope per AGENTS.md — separate process required for changes |
+
+### Local Docker Verification (2026-12-05)
+
+Observed results from the local Compose run. The full E2E run completed before the
+container Pytest and backend Jest runs. The sandboxed repeat probe initially could
+not access Docker Desktop's Linux engine pipe; the authorized host-level check
+then confirmed the services and health endpoints below.
+
+| Check | Observed result | Status |
+|---|---|---|
+| Backend / ML / DupDetect health | All returned HTTP 200 on final check; ML reported `clip_loaded: true` | PASS |
+| Compose containers | MongoDB, Redis, backend, ML, and DupDetect healthy; both workers running | PASS |
+| ML container Pytest | 3 passed (persistence restore, `/ann/add` contract, live FAISS add/save/reload/search) | PASS |
+| Targeted backend Jest | 6 suites, 107 tests passed (services, identity, products, duplicate upload gate, Cloudinary cleanup, fraud) | PASS |
+
+#### Live duplicate, identity, and risk cases
+
+| Case | `riskScore` / `duplicateAssessment` | DupDetect v2 decision | Status |
+|---|---|---|---|
+| Honest baseline, distinct product | `ALLOW` for distinct-image query; product API `active` status is not asserted by this harness | `allow` | PASS |
+| Exact, mirrored, and 90° rotated copies | Direct v2 checks; backend assessment is not asserted by this harness | `block` on D4-equivalent image variants | PASS |
+| 35% crop + watermark + color shift | Direct v2 check; adversarial score `1.0` | `block` | PASS |
+| Deleted listing re-upload | Tombstone reason observed | `block`, `repost_after_delete` | PASS |
+| DupDetect restart then tombstone re-upload | Persisted tombstone reason observed after restart | `block`, `repost_after_delete` | PASS |
+| Duplicate Luhn-valid IMEI across sellers | API returned HTTP 403 `OWNERSHIP_MISMATCH` | `block`, `identifier_match` | PASS |
+| Scam text + lowball listing burst | `riskScore=78` (high) | `block` | PASS |
+| Multi-object bundle photo | `multiObject=true`; 3 objects detected | Not a duplicate decision | PASS |
+
+The live script is `backend/scripts/verify_e2e_live.js`. Run its first phase with
+`node backend/scripts/verify_e2e_live.js --before-restart`, restart the DupDetect
+service, then run `node backend/scripts/verify_e2e_live.js --after-restart` to
+verify the persisted tombstone. The full live results above were observed in
+Docker on the date shown.
 
 ---
 
@@ -186,7 +222,7 @@ User uploads images
 ### Backend
 | Layer | Technology |
 |---|---|
-| Runtime | Node.js 20 |
+| Runtime | Node.js 24 (LTS) |
 | Framework | Express.js |
 | Database | MongoDB 6 via Mongoose |
 | Auth | JWT (access + refresh tokens, httpOnly cookies) |
@@ -201,7 +237,7 @@ User uploads images
 ### ML Microservices
 | Layer | Technology |
 |---|---|
-| Runtime | Python 3.11 |
+| Runtime | Python 3.10 |
 | Framework | FastAPI + Uvicorn (Port 8000: Core ML API; Port 8100: DupDetect v2 API) |
 | Vision / Multimodal | CLIP ViT-B/32 (`open-clip-torch`, LAION-2B) |
 | Copy Detection Model | Meta SSCD (`sscd_disc_mixup.torchscript.pt`, 512-D L2-normalized embeddings) |
@@ -407,24 +443,18 @@ Image Upload
     |          -> pHash + MobileNetV2 + CLIP + normalized title/description
     |          -> graded ALLOW / REVIEW / BLOCK; no new listing-status gate
     |
-<<<<<<< HEAD
-    +- Fraud-risk scoring (independent legacy signals)
-               -> price, text, image/title, category, velocity, scam-text, ML v2
-               -> product.aiAnalysis.riskAssessment
-=======
     +- Step 8: Description duplicate / scam-text signals
-    |          -> exact description match (fast path) -> +20
-    |          -> near-dup same seller (ML cosine >= 0.92 else 3-gram Jaccard >= 0.85) -> +20
-    |          -> near-dup other seller, same category -> +15
-    |          -> scam-text lexical analyzer -> up to +25 (section 7.10)
-    |
+               -> exact description match (fast path) -> +20
+               -> near-dup same seller (ML cosine >= 0.92 else 3-gram Jaccard >= 0.85) -> +20
+               -> near-dup other seller, same category -> +15
+               -> scam-text lexical analyzer -> up to +25 (section 7.10)
+
     +- Step 9: Aggregate (v1 + available v2 fusion) -> product.aiAnalysis updated
-    |
+
     +- Step 10: DupDetect v2 shadow hook (FastAPI :8100, log-only by default)
                -> POST /dup/query: evaluate SSCD + PDQ + identifiers + text fusion
                -> log structured shadow verdict [DupClient][SHADOW]
                -> POST /dup/add: register listing vector & hashes in memory store
->>>>>>> cd067ccbc1f55e4b66cfe4d2fb21b1e76245ead2
 ```
 
   Identifier ownership verification runs in the product API request before the background image job (only
@@ -1983,12 +2013,11 @@ REDIS_URL=redis://localhost:6379
 # ─────────────── ML Service ───────────
 # Optional in dev — falls back to heuristic analysis when unavailable
 ML_SERVICE_URL=http://localhost:8000
-<<<<<<< HEAD
 # Optional: Local file path to cached MobileNet weights (e.g., file:///path/to/mobilenet)
 # Avoids ~35s network fetch on first backend boot. Model must be compatible with
 # @tensorflow-models/mobilenet v2.1.1 (TF.js GraphModel format).
 MOBILENET_MODEL_URL=
-=======
+
 # Blends local heuristic price with ML-service estimate (0-1, 0.7 = 70% ML)
 ML_BLEND_WEIGHT=0.7
 
@@ -1998,8 +2027,6 @@ DUPDETECT_SERVICE_URL=http://localhost:8100
 # Shadow mode (default true): logs verdicts as [DupClient][SHADOW] without altering listing status
 DUPDETECT_SHADOW=true
 DUPDETECT_TIMEOUT_MS=15000
-
->>>>>>> cd067ccbc1f55e4b66cfe4d2fb21b1e76245ead2
 # ─────────────── Cloudinary ───────────
 # Required for image upload to work
 CLOUDINARY_CLOUD_NAME=your_cloud_name
@@ -2384,9 +2411,30 @@ This section is an honest inventory of the theoretical bounds the fraud/identity
 
 ---
 
-## 19. Screenshots
+## 19. Incomplete / Known Issues
 
-Screenshot captures are pending — placeholders below show where each embed will go (files live in `docs/screenshots/`):
+This section is an honest inventory of components that are **stubbed, deferred, incomplete, or known to fail**. These are documented here so contributors and reviewers are not surprised by them in testing, demos, or code review.
+
+| # | Component / Area | Status | Details | Tracking / Notes |
+|---|---|---|---|---|
+| 1 | **Frontend: ThemeContext localStorage init** | ✅ Fixed | `ThemeContext` now persists the resolved initial theme (`'light'` or `'dark'`) to `localStorage` on initial render. Test `frontend/src/test/__tests__/theme-call.test.jsx` passes. | Fixed in this session. |
+| 2 | **Backend: Cold-start MobileNet weight fetch** | ⚠️ Slow / degrades | First backend boot takes ~35s while `@tensorflow-models/mobilenet` weights are fetched over the network. On offline boots, warm-up fails and local heuristics take over — listing creation and fraud gating are **not blocked**. | Consider caching weights to disk or pinning a local copy (`ML_MODEL_LOCAL_PATH` env var exists but is unused by the loader). |
+| 3 | **Backend: `RemoteMLProvider` stub (`cvAdapter.js:31–69`)** | 🔧 Explicit stub | Logs a warning and **always falls back to local heuristics**, even when `ML_SERVICE_URL` is set. Real remote CV integration (sending crops to an external CV service) is deferred. | See SCRUM-30+ #3. Out of scope per AGENTS.md unless an explicit story is created. |
+| 4 | **Backend: Dead config constants (`validateEnv.js`)** | 🧹 Dead code | `CNN_SIMILARITY_THRESHOLD`, `SIFT_THRESHOLD`, `DUPLICATE_CHECK_TIMEOUT` are given default values but **never read anywhere** in the codebase. | Safe to remove in a cleanup story. |
+| 5 | **Backend: Dead code in `chatService.js`** | 🧹 Dead code | Exports broadcast helpers (`broadcastToConversation`, `broadcastToUser`, etc.) that are **imported by no file**. `sockets/index.js` reimplements equivalent logic inline (drift-prone). | Consolidate or remove in a cleanup story. |
+| 6 | **Backend: SHA-256 fallback in `imageHash.js:113,115`** | ⚠️ Non-perceptual fallback | When `sharp` is unavailable, a non-perceptual SHA-256 slice is stored as the image hash. Those images are **invisible to pHash duplicate checks** (Hamming distance is skipped for non-pHash types). | Other duplicate layers (SSCD, CLIP, identifiers) may still catch copies. |
+| 7 | **Frontend: Screenshots** | ✅ Captured | Eight 1440×900 local demo captures are in `docs/screenshots/`. The seeded catalog currently has 0 active listings and 18 pending review, so the search capture shows the real empty state. | Refresh after demo listings are approved. |
+| 8 | **Feature: Admin Panel** | 🚫 Deferred | Referenced in screenshot placeholders and feature lists, but **explicitly out of scope** per AGENTS.md. No backend routes, frontend pages, or RBAC for admin exist. | Requires dedicated story + design. |
+| 9 | **Feature: Stripe Checkout** | ⚠️ Optional / disabled | Checkout flow is disabled when `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` are not set. Webhook verification and order fulfillment exist but are untested without live Stripe keys. | Works end-to-end with valid keys; not exercised in CI. |
+| 10 | **Feature: Multi-Currency / Exchange Rates** | ⚠️ Partial | Daily scheduler and rate fetching exist, but UI integration (price display in buyer's currency, conversion at checkout) is **not fully wired**. | See `backend/src/services/exchangeRates.js` and frontend `useCurrency` hook. |
+| 11 | **ML Service (`ml-service/`)** | 🚫 Out of scope | The entire Python FastAPI microservice (CLIP, LightGBM v2, HNSW ANN, shadow mode, DupDetect v2) is **explicitly out of scope** for this repo's SCRUM workflow per AGENTS.md. Changes there require separate process. | Documented here for visibility; do not file issues against it in this tracker. |
+| 12 | **Identity / Provenance / Seller Trust Score** | 🚫 Deferred | Beyond the implemented IMEI/serial registry and basic trust score, extended provenance chains, ownership transfer UI, and advanced trust features are **deferred** per AGENTS.md. | See §7.6, §7.7 for what is implemented. |
+
+---
+
+## 20. Screenshots
+
+Captured from the Docker-backed local demo on 2026-12-05 at 1440×900. The seeded listings are held for moderator review, so the search view shows the empty state. Files live in `docs/screenshots/`:
 
 | Screenshot | Location |
 |---|---|
