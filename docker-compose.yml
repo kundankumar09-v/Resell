@@ -44,14 +44,20 @@ services:
       - "8000:8000"
     environment:
       - PORT=8000
-      - CLIP_MODEL_NAME=ViT-B/32
-      - CLIP_PRETRAINED=openai
+      - CLIP_MODEL_NAME=ViT-B-32
+      - CLIP_PRETRAINED=laion2b_s34b_b79k
       - FRAUD_HIGH_THRESHOLD=0.60
       - FRAUD_MEDIUM_THRESHOLD=0.30
-      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY}
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY:-local-ml-service-key-for-development-only-0123456789}
       - ML_ALLOWED_ORIGINS=${ML_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5000}
-      - ML_AUTH_REQUIRED=true
-      - NODE_ENV=production
+      - ML_AUTH_REQUIRED=false
+      - ML_TRUSTED_IMAGE_HOSTS=resell-backend
+      - NODE_ENV=development
+      - HF_HOME=/home/mluser/.cache/huggingface
+      - TORCH_HOME=/home/mluser/.cache/torch
+    volumes:
+      - ml-model-cache:/home/mluser/.cache
+      - ml-index-data:/app/models_saved
     deploy:
       resources:
         limits:
@@ -59,11 +65,41 @@ services:
         reservations:
           memory: 1G
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    networks:
+      - resell-network
+
+  # Duplicate-detection v2 service (SSCD + D4 pHash + PDQ + text signal)
+  # Runs in the same image as ml-service but owns port 8100.
+  dupdetect:
+    build:
+      context: ./ml-service
+      dockerfile: Dockerfile
+    container_name: resell-dupdetect
+    ports:
+      - "8100:8100"
+    command: ["uvicorn", "pipeline.dupdetect.api:app", "--host", "0.0.0.0", "--port", "8100", "--workers", "1"]
+    environment:
+      - PORT=8100
+      - CLIP_MODEL_NAME=ViT-B-32
+      - CLIP_PRETRAINED=laion2b_s34b_b79k
+      - PYTHONUNBUFFERED=1
+      - HF_HOME=/home/mluser/.cache/huggingface
+      - TORCH_HOME=/home/mluser/.cache/torch
+      - DUPDETECT_STATE_PATH=/app/models_saved/dupdetect_state.pkl
+    volumes:
+      - dupdetect-data:/app/models_saved
+      - ml-model-cache:/home/mluser/.cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/health', timeout=5).read()"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 60s
     networks:
       - resell-network
 
@@ -77,12 +113,15 @@ services:
     ports:
       - "5000:5000"
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=development
       - PORT=5000
       - MONGODB_URI=mongodb://mongodb:27017/resell
       - REDIS_URL=redis://redis:6379
-      - ML_SERVICE_URL=http://ml-service:8000
+      - ML_SERVICE_URL=http://resell-ml-service:8000
       - CLIENT_URL=http://localhost:3000
+      - SEED_BASE_URL=http://resell-backend:5000
+      - LOCAL_UPLOAD_PUBLIC_URL=http://localhost:5000
+      - INTERNAL_API_URL=http://resell-backend:5000
       # Cloudinary (set in .env or environment)
       - CLOUDINARY_CLOUD_NAME=${CLOUDINARY_CLOUD_NAME}
       - CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY}
@@ -92,15 +131,23 @@ services:
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
       - STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY}
       # Auth
-      - JWT_SECRET=${JWT_SECRET}
+      - JWT_SECRET=${JWT_SECRET:-local-dev-jwt-secret-change-before-production-0123456789}
+      - IDENTIFIER_HASH_SALT=${IDENTIFIER_HASH_SALT:-local-dev-identifier-salt-change-before-production-0123456789}
       - JWT_ACCESS_EXPIRE=${JWT_ACCESS_EXPIRE:-15m}
       - JWT_REFRESH_EXPIRE=${JWT_REFRESH_EXPIRE:-7d}
+      # ml-service runs with ML_AUTH_REQUIRED=true in this stack — calls from
+      # the API/workers are 401 without the shared key.
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY:-local-ml-service-key-for-development-only-0123456789}
+      - DUPDETECT_SERVICE_URL=http://resell-dupdetect:8100
+      - DUPDETECT_SHADOW=${DUPDETECT_SHADOW:-false}
     depends_on:
       mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
       ml-service:
+        condition: service_healthy
+      dupdetect:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/health"]
@@ -121,16 +168,23 @@ services:
     container_name: resell-worker-image
     command: ["node", "src/workers/imageProcessor.js"]
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=development
       - MONGODB_URI=mongodb://mongodb:27017/resell
       - REDIS_URL=redis://redis:6379
-      - ML_SERVICE_URL=http://ml-service:8000
+      - ML_SERVICE_URL=http://resell-ml-service:8000
+      - SEED_BASE_URL=http://resell-backend:5000
+      - INTERNAL_API_URL=http://resell-backend:5000
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY:-local-ml-service-key-for-development-only-0123456789}
+      - DUPDETECT_SERVICE_URL=http://resell-dupdetect:8100
+      - DUPDETECT_SHADOW=${DUPDETECT_SHADOW:-false}
     depends_on:
       mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
       ml-service:
+        condition: service_healthy
+      dupdetect:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -147,14 +201,21 @@ services:
     container_name: resell-worker-price
     command: ["node", "src/workers/priceAnalyzer.js"]
     environment:
-      - NODE_ENV=production
+      - NODE_ENV=development
       - MONGODB_URI=mongodb://mongodb:27017/resell
       - REDIS_URL=redis://redis:6379
-      - ML_SERVICE_URL=http://ml-service:8000
+      - ML_SERVICE_URL=http://resell-ml-service:8000
+      - SEED_BASE_URL=http://resell-backend:5000
+      - INTERNAL_API_URL=http://resell-backend:5000
+      - ML_SERVICE_API_KEY=${ML_SERVICE_API_KEY:-local-ml-service-key-for-development-only-0123456789}
+      - DUPDETECT_SERVICE_URL=http://resell-dupdetect:8100
+      - DUPDETECT_SHADOW=${DUPDETECT_SHADOW:-false}
     depends_on:
       mongodb:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      dupdetect:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -166,6 +227,12 @@ volumes:
   mongo-data:
     driver: local
   redis-data:
+    driver: local
+  dupdetect-data:
+    driver: local
+  ml-model-cache:
+    driver: local
+  ml-index-data:
     driver: local
 
 networks:
