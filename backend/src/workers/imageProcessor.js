@@ -1,5 +1,6 @@
 const { Worker } = require('bullmq');
 const queues = require('../queues');
+const connectDB = require('../config/db');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
 const {
@@ -19,6 +20,22 @@ const {
 } = require('../services/fraudDetection');
 const { cosineSimilarity } = require('../services/textSimilarity');
 const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
+const { runRecoveryScan } = require('../utils/analysisRecovery');
+
+// Local uploads expose browser-facing localhost URLs. Workers run in separate
+// containers, so fetch the same backend asset through Compose DNS internally.
+const workerImageUrl = (imageUrl) => {
+  if (!imageUrl) return imageUrl;
+  const internalBase = process.env.INTERNAL_API_URL;
+  if (!internalBase) return imageUrl;
+  try {
+    const parsed = new URL(imageUrl);
+    if (['localhost', '127.0.0.1'].includes(parsed.hostname)) {
+      return `${internalBase.replace(/\/$/, '')}${parsed.pathname}${parsed.search}`;
+    }
+  } catch { /* retain the original URL and let the normal fetch report errors */ }
+  return imageUrl;
+};
 
 (async () => {
   // The queue module resolves its shared Redis connection asynchronously —
@@ -26,8 +43,9 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
   // Redis is unavailable so the container restart policy retries.
   try {
     await queues.whenConnected;
+    await connectDB();
   } catch (err) {
-    console.error('[Worker] Redis unavailable, exiting:', err.message);
+    console.error('[Worker] Redis or MongoDB unavailable, exiting:', err.message);
     process.exit(1);
   }
 
@@ -36,10 +54,70 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
   const imageProcessingWorker = new Worker(
     'image-processing',
     async (job) => {
-    const { productId, images, productData } = job.data;
+    // Handle recovery sweep job
+    if (job.name === 'analysis-recovery-sweep') {
+      const stats = await runRecoveryScan();
+      return { success: true, stats };
+    }
+
+    const { productId, images, productData, correlationId } = job.data;
+    const ANALYSIS_VERSION = '1.0';
+    const MAX_ATTEMPTS = 3;
+
+    // Logger with correlation ID
+    const log = (level, msg, meta = {}) => {
+      const entry = { correlationId, productId, ...meta };
+      console[level](`[Worker] ${msg}`, entry);
+    };
 
     try {
-      console.log(`[Worker] Processing images for product ${productId}`);
+      log('log', `Processing images for product ${productId}`);
+
+      // ── Idempotency & Lifecycle: Check current state ────────────────────
+      // Keep a full Mongoose document: the risk-fusion phase updates and saves
+      // aiAnalysis after the expensive image work. A projection here omitted
+      // aiAnalysis and turned every otherwise-successful job into a retry.
+      const product = await Product.findById(productId);
+
+      if (!product) {
+        log('warn', `Product ${productId} not found — skipping`);
+        return { success: false, reason: 'product_not_found' };
+      }
+
+      // Skip if already completed with same or newer version
+      if (product.analysisStatus === 'completed' &&
+          product.analysisVersion === ANALYSIS_VERSION) {
+        log('log', `Product ${productId} already analyzed at version ${ANALYSIS_VERSION} — skipping`);
+        return { success: true, productId, skipped: true };
+      }
+
+      // Skip if another job is already processing (prevent concurrent processing)
+      if (product.analysisStatus === 'processing') {
+        log('log', `Product ${productId} already being processed — skipping`);
+        return { success: true, productId, skipped: true };
+      }
+
+      // Transition: pending → processing (atomic)
+      const updated = await Product.findByIdAndUpdate(
+        productId,
+        {
+          $set: {
+            analysisStatus: 'processing',
+            analysisStartedAt: new Date(),
+            analysisVersion: ANALYSIS_VERSION,
+            lastAnalysisAttemptAt: new Date(),
+          },
+          $inc: { analysisAttempts: 1 },
+        },
+        { new: true }
+      ).select('analysisAttempts');
+
+      if (!updated) {
+        console.warn(`[Worker] Product ${productId} disappeared during transition — skipping`);
+        return { success: false, reason: 'product_disappeared' };
+      }
+
+      console.log(`[Worker] Processing images for product ${productId} (attempt ${updated.analysisAttempts}/${MAX_ATTEMPTS})`);
 
       const results = [];
       let coverBuffer = null; // raw cover-image bytes (dupdetect v2 hook)
@@ -48,7 +126,7 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
         if (image.buffer) {
           buffer = Buffer.from(image.buffer);
         } else if (image.url) {
-          const res = await fetch(image.url);
+          const res = await fetch(workerImageUrl(image.url));
           if (!res.ok) throw new Error(`Failed to fetch image: ${res.status}`);
           buffer = Buffer.from(await res.arrayBuffer());
         } else {
@@ -217,18 +295,18 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
 
       // ML Microservice integration: CLIP Embedding, kNN Price Estimation, Fraud Check
       const mlClient = require('../services/mlClient');
-      const primaryUrl = results[0]?.url;
+      const primaryUrl = workerImageUrl(results[0]?.url);
       let clipEmbedding = [];
 
       try {
         if (primaryUrl) {
-          const emb = await mlClient.getEmbedding(primaryUrl);
+          const emb = await mlClient.getEmbedding(primaryUrl, { correlationId });
           if (emb && emb.length === 512) {
             clipEmbedding = emb;
           }
         }
       } catch (err) {
-        console.warn('[Worker] ML embedding extraction warning:', err.message);
+        log('warn', `ML embedding failed: ${err.message}`);
       }
 
       // Image–text mismatch (supporting-only v1 signal, README §7.9). Requires
@@ -238,12 +316,12 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
       let imageTextSimilarity = null;
       if (clipEmbedding.length === 512 && productData.title) {
         try {
-          const titleEmbedding = await mlClient.getTextEmbedding(productData.title);
+          const titleEmbedding = await mlClient.getTextEmbedding(productData.title, { correlationId });
           if (titleEmbedding) {
             imageTextSimilarity = cosineSimilarity(clipEmbedding, titleEmbedding);
           }
         } catch (err) {
-          console.warn('[Worker] Image-text similarity warning:', err.message);
+          log('warn', `Image-text similarity warning: ${err.message}`);
         }
       }
 
@@ -281,7 +359,7 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
             category: c.category?.toString(),
             embedding: c.embedding,
           })),
-        });
+        }, { correlationId });
 
         if (mlPrice) {
           const blended = blendWithMl(priceRec, mlPrice);
@@ -298,7 +376,7 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
           priceConfidence = blended.confidence;
         }
       } catch (err) {
-        console.warn('[Worker] ML price estimation warning:', err.message);
+        log('warn', `ML price estimation warning: ${err.message}`);
       }
 
       // 2. ML Multi-Modal Fraud Check
@@ -338,9 +416,9 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
             imageHashes: cand.aiAnalysis?.imageHashes || (cand.images || []).map((i) => i.perceptualHash).filter(Boolean),
           })),
           categoryMedianPrice: finalSuggestedPrice,
-        });
+        }, { correlationId });
       } catch (err) {
-        console.warn('[Worker] ML fraud check warning:', err.message);
+        log('warn', `ML fraud check warning: ${err.message}`);
       }
 
       // If fraudScore >= 70 or ML recommended pendingReview, transition listing to pendingReview
@@ -371,7 +449,7 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
         ...new Set([...(stored?.aiAnalysis?.vflipHash || []), ...newVflips]),
       ];
 
-      const product = await Product.findByIdAndUpdate(
+      const updatedProduct = await Product.findByIdAndUpdate(
         productId,
         {
           embedding: clipEmbedding,
@@ -414,6 +492,8 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
               factors: priceFactors,
               source: priceSource,
               generatedAt: new Date(),
+              // Keep the sweep counter — this $set replaces the whole object.
+              refinementAttempts: product.aiAnalysis?.priceRecommendation?.refinementAttempts || 0,
             },
             // Image↔title CLIP cosine similarity (null when the ML service was
             // down). Persisted so later edit re-scores reproduce the signal.
@@ -442,7 +522,7 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
         { new: true }
       );
 
-      if (!product) {
+      if (!updatedProduct) {
         throw new Error('Product not found');
       }
 
@@ -460,13 +540,16 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
       setImmediate(async () => {
         try {
           const axios = require('axios');
-          const mlServiceUrl = process.env.ML_SERVICE_URL || 'http://localhost:5000';
+          // The ML FastAPI service listens on 8000; 5000 is the backend itself
+          // and has no /extract-cnn route (the wrong fallback silently broke
+          // CNN feature extraction whenever ML_SERVICE_URL was unset).
+          const mlServiceUrl = process.env.ML_SERVICE_URL || 'http://localhost:8000';
           const mlClient = axios.create({ baseURL: mlServiceUrl, timeout: 15000 });
 
           for (const image of images) {
             if (image.url) {
               try {
-                const response = await mlClient.post('/extract-cnn', { imageUrl: image.url });
+                const response = await mlClient.post('/extract-cnn', { imageUrl: workerImageUrl(image.url) });
                 if (response.data?.features?.length) {
                   // Update product with CNN features
                   await Product.findByIdAndUpdate(productId, {
@@ -571,6 +654,27 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
 
         await product.save();
 
+        // Live ANN updates are intentionally fire-and-forget: duplicate and
+        // fraud analysis must remain available if the ML service is offline.
+        if (clipEmbedding.length === 512) {
+          const axios = require('axios');
+          axios.post(`${process.env.ML_SERVICE_URL || 'http://localhost:8000'}/ann/add`, {
+            id: String(productId), embedding: clipEmbedding,
+            category: String(product.category || productData.category || '_global'),
+            sellerId: String(product.seller?._id || product.seller || ''),
+          }, { timeout: 5000, headers: process.env.ML_SERVICE_API_KEY ? { 'X-API-Key': process.env.ML_SERVICE_API_KEY } : {} })
+            .catch((err) => log('warn', `ANN live add failed: ${err.message}`));
+        }
+
+        // Transition: processing → completed (atomic)
+        await Product.findByIdAndUpdate(productId, {
+          $set: {
+            analysisStatus: 'completed',
+            analysisCompletedAt: new Date(),
+            analysisError: '',
+          },
+        });
+
         // ---- DupDetect v2 shadow hook (new pipeline, log-only) ----------
         // Ask the v2 service for a verdict on the cover image + text and
         // register the listing in its store. SHADOW mode: verdicts are only
@@ -582,19 +686,34 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
             imageBuffer: coverBuffer,
             title: productData.title,
             description: productData.description,
-          });
+          }, { correlationId });
           dupClient.logShadowVerdict(productId, verdict, {
             legacy: product.aiAnalysis?.duplicateAssessment?.decision || 'n/a',
           });
+          if (dupClient.shouldEnforce(verdict)) {
+            const reasons = verdict.reasons || [];
+            await Product.findByIdAndUpdate(productId, {
+              $set: {
+                status: 'pendingReview',
+                isFlagged: true,
+                flagReason: `DupDetect v2: ${reasons.join('; ') || 'block verdict'}`,
+                'aiAnalysis.duplicateAssessment': {
+                  decision: verdict.decision, score: verdict.score,
+                  match: verdict.match || null, reasons,
+                  source: 'dupdetect-v2', assessedAt: new Date(),
+                },
+              },
+            });
+          }
           await dupClient.addListing({
             listingId: productId,
             sellerId: product.seller?._id || product.seller,
             imageBuffer: coverBuffer,
             title: productData.title,
             description: productData.description,
-          });
+          }, { correlationId });
         } catch (dupErr) {
-          console.warn(`[Worker] dupdetect v2 shadow hook failed for ${productId}: ${dupErr.message}`);
+          log('warn', `dupdetect v2 shadow hook failed for ${productId}: ${dupErr.message}`);
         }
       } finally {
         // The main flow's riskAssessment write is done (or has failed) —
@@ -613,7 +732,33 @@ const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
       console.log(`[Worker] Completed processing for product ${productId}`);
       return { success: true, productId };
     } catch (error) {
-      console.error(`[Worker] Error processing product ${productId}:`, error);
+      // ── Error handling: Transition to failed if retries exhausted ──────
+      const current = await Product.findById(productId)
+        .select('analysisAttempts')
+        .lean();
+
+      const attempts = current?.analysisAttempts || 1;
+
+      if (attempts >= MAX_ATTEMPTS) {
+        // Exhausted retries — mark as failed
+        await Product.findByIdAndUpdate(productId, {
+          $set: {
+            analysisStatus: 'failed',
+            analysisFailedAt: new Date(),
+            analysisError: error.message.slice(0, 500), // Truncate for safety
+          },
+        });
+        console.error(`[Worker] Product ${productId} analysis FAILED after ${attempts} attempts: ${error.message}`);
+      } else {
+        // Retries remaining — mark as pending for retry
+        await Product.findByIdAndUpdate(productId, {
+          $set: {
+            analysisStatus: 'pending',
+            analysisError: error.message.slice(0, 500),
+          },
+        });
+        console.warn(`[Worker] Product ${productId} analysis error (attempt ${attempts}/${MAX_ATTEMPTS}), will retry: ${error.message}`);
+      }
       throw error;
     }
   },

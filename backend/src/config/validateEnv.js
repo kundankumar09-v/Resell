@@ -47,6 +47,17 @@ const OPTIONAL_WITH_DEFAULTS = {
   OBJECT_DETECTION_MIN_SCORE: '0.5',
   OBJECT_DETECTION_IOU_THRESHOLD: '0.6',
   OBJECT_DETECTION_MAX_OBJECTS: '8',
+  // Also read by imageClassifier.js — previously missing from this default map.
+  OBJECT_DETECTION_CROP_PADDING: '0.1',
+  OBJECT_DETECTION_MAX_DIM: '800',
+  ML_BLEND_WEIGHT: '0.7',
+  ML_SERVICE_API_KEY: '',
+  // IDENTIFIER_HASH_SALT is intentionally NOT defaulted here — production
+  // must set it explicitly (provenance.js handles the local fallback).
+  DUPDETECT_SERVICE_URL: 'http://localhost:8100',
+  DUPDETECT_SHADOW: 'true',
+  DUPDETECT_TIMEOUT_MS: '15000',
+  MOBILENET_MODEL_URL: '',
   MAX_IMAGE_SIZE: '10485760',
 };
 

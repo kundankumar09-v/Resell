@@ -17,22 +17,42 @@ const DUPDETECT_SERVICE_URL = process.env.DUPDETECT_SERVICE_URL || 'http://local
 const DUPDETECT_SHADOW = String(process.env.DUPDETECT_SHADOW || 'true') !== 'false';
 const DEFAULT_TIMEOUT = Number(process.env.DUPDETECT_TIMEOUT_MS || 15000);
 
+const CORRELATION_HEADER = 'x-correlation-id';
+
 const client = axios.create({
   baseURL: DUPDETECT_SERVICE_URL,
   timeout: DEFAULT_TIMEOUT,
   headers: { 'Content-Type': 'application/json' },
 });
 
+/**
+ * Add correlation ID to request headers if available
+ * @param {Object} req - Express request object (optional)
+ * @returns {Object} Headers object with correlation ID
+ */
+function withCorrelationHeaders(req) {
+  const headers = {};
+  if (req && req.correlationId) {
+    headers[CORRELATION_HEADER] = req.correlationId;
+  }
+  return headers;
+}
+
 function shadowTag() {
   return DUPDETECT_SHADOW ? 'SHADOW' : 'ENFORCE';
+}
+
+function shouldEnforce(verdict) {
+  return !DUPDETECT_SHADOW && verdict?.decision === 'block';
 }
 
 /**
  * Query the v2 pipeline for duplicates (cross-seller photo theft, tombstone
  * reposts, stolen text). `imageBuffer` = raw bytes of the cover image.
  * Resolves to the service verdict {decision, score, match, reasons} or null.
+ * @param {Object} req - Express request object for correlation ID (optional)
  */
-async function queryDuplicate({ listingId, sellerId, imageBuffer, title = '', description = '' }) {
+async function queryDuplicate({ listingId, sellerId, imageBuffer, title = '', description = '' }, req) {
   if (!imageBuffer) return null;
   try {
     const res = await client.post('/dup/query', {
@@ -41,6 +61,8 @@ async function queryDuplicate({ listingId, sellerId, imageBuffer, title = '', de
       image_b64: Buffer.from(imageBuffer).toString('base64'),
       title: title || '',
       description: description || '',
+    }, {
+      headers: withCorrelationHeaders(req)
     });
     const body = res.data || null;
     return body && body.result ? body.result : body;
@@ -51,7 +73,7 @@ async function queryDuplicate({ listingId, sellerId, imageBuffer, title = '', de
 }
 
 /** Register a listing in the v2 store (called after the worker finishes analysis). */
-async function addListing({ listingId, sellerId, imageBuffer, title = '', description = '' }) {
+async function addListing({ listingId, sellerId, imageBuffer, title = '', description = '' }, req) {
   if (!listingId || !sellerId || !imageBuffer) return null;
   try {
     const res = await client.post('/dup/add', {
@@ -60,6 +82,8 @@ async function addListing({ listingId, sellerId, imageBuffer, title = '', descri
       image_b64: Buffer.from(imageBuffer).toString('base64'),
       title: title || '',
       description: description || '',
+    }, {
+      headers: withCorrelationHeaders(req)
     });
     return res.data || null;
   } catch (err) {
@@ -69,10 +93,12 @@ async function addListing({ listingId, sellerId, imageBuffer, title = '', descri
 }
 
 /** Tombstone a removed listing so delete-and-repost keeps getting caught. */
-async function deleteListing(listingId) {
+async function deleteListing(listingId, req) {
   if (!listingId) return null;
   try {
-    const res = await client.post('/dup/delete', { listing_id: String(listingId) });
+    const res = await client.post('/dup/delete', { listing_id: String(listingId) }, {
+      headers: withCorrelationHeaders(req)
+    });
     return res.data || null;
   } catch (err) {
     console.warn(`[DupClient] delete failed for ${listingId}: ${err.message}`);
@@ -93,9 +119,12 @@ function logShadowVerdict(productId, verdict, extra = {}) {
   );
 }
 
-async function checkHealth() {
+async function checkHealth(req) {
   try {
-    const res = await client.get('/health', { timeout: 3000 });
+    const res = await client.get('/health', { 
+      timeout: 3000,
+      headers: withCorrelationHeaders(req)
+    });
     return Boolean(res.data);
   } catch {
     return false;
@@ -109,5 +138,6 @@ module.exports = {
   addListing,
   deleteListing,
   logShadowVerdict,
+  shouldEnforce,
   checkHealth,
 };

@@ -679,6 +679,10 @@ const createProduct = async (req, res, next) => {
         // Rotation/vflip hashes are stored in their own arrays (never mixed
         // into the flat imageHashes list, whose length contract is
         // normal+mirror per image).
+        // Analysis lifecycle tracking (Phase 2)
+        analysisStatus: 'pending',
+        analysisAttempts: 0,
+        analysisVersion: '1.0',
         rotationHashes: resolvedImages
           .flatMap((i) => (Array.isArray(i?.rotationHashes) ? i.rotationHashes : [i?.rotationHashes]))
           .filter(Boolean),
@@ -711,6 +715,7 @@ const createProduct = async (req, res, next) => {
     }
 
     // Queue background job for full AI analysis
+    const correlationId = req.correlationId; // From correlationIdMiddleware
     await imageProcessingQueue.add('analyze-product', {
       productId: product._id.toString(),
       images: resolvedImages.map(img => ({
@@ -732,6 +737,7 @@ const createProduct = async (req, res, next) => {
         specifications: specifications || [],
         location: location || {},
       },
+      correlationId, // Propagate to worker
     });
 
     // LISTED provenance event for tracked identities (server-side only)

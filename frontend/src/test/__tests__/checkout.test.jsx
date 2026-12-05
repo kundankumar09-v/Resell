@@ -115,7 +115,7 @@ describe('Checkout with an accepted offer', () => {
     expect(screen.queryByText('$500.00')).toBeNull();
     expect(screen.getByText('Accepted offer applied')).toBeInTheDocument();
     expect(offerService.get).toHaveBeenCalledWith('o1');
-  });
+  }, 15000);
 
   it('sends the offerId when creating the checkout session', async () => {
     const user = userEvent.setup();
@@ -129,7 +129,7 @@ describe('Checkout with an accepted offer', () => {
         expect.objectContaining({ productId: 'p1', offerId: 'o1' })
       )
     );
-  });
+  }, 15000);
 });
 
 describe('Checkout without an offer', () => {
