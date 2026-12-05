@@ -1067,7 +1067,7 @@ renders the signal instead of silently hiding it.
 
 **Files:** `backend/src/services/imageClassifier.js` (detection + crops), `backend/src/workers/imageProcessor.js` (persistence + primary), `backend/src/controllers/productController.js` (`PUT primaryObjectIndex`), `frontend/src/pages/SellProduct.jsx` (overlays + picker)
 
-Sellers often photograph several items together (a desk lot, a "bundle" photo). Classifying the whole frame can mislabel the listing; when multiple objects are found, the primary crop drives the listing-level category. The legacy fraud-risk fingerprint compares the stored whole-image vector, while the separate four-layer duplicate assessment can load and compare the selected crop embedding (§7.11). The multi-object path handles classification and crop storage per cover image:
+Sellers often photograph several items together (a desk lot, a "bundle" photo). Classifying the whole frame can mislabel the listing; when multiple objects are found, the primary crop drives the listing-level category. The legacy fraud-risk fingerprint compares the stored whole-image vector, while the separate four-layer duplicate assessment can compare detected-object crop embeddings when available (§7.11). The multi-object path handles classification and crop storage per cover image:
 
 ```
 Cover image buffer
@@ -1092,6 +1092,10 @@ aiAnalysis.detectedObjects: [{ bbox, label, score, cropClassification, cropConfi
 - **Bundle note.** `>= 3` objects store an informational `aiAnalysis.bundleNote` ("Bundle photo: N distinct items detected …"). It is **never a risk signal** and is displayed to admins/owners only (stripped for other viewers in `GET /product/:id`).
 
 **Honest scope note.** COCO-SSD covers the 80 common COCO classes (bottles, cups, phones, chairs, …). Exotic or highly stylised items it was never trained on (collectibles, niche hardware, unusual angles) yield no boxes and silently take the whole-image fallback — the listing is never penalised for the detector's blind spots. Detection runs on the cover image only; per-image crop detail is recomputed on demand, never persisted per image.
+
+**Cluttered-background limitation.** COCO-SSD can detect incidental products in the background as well as the item being listed. When both listings have object crops, the physical-item comparison currently keeps the highest similarity across all crop pairs, so a background object can become the strongest match; the seller-selected primary object is not yet a strict filter for that comparison. If either listing has no usable crops, comparison falls back to whole-image features. Visual similarity alone is supporting evidence and cannot block a listing without corroboration (section 7.11).
+
+The current duplicate-detection evaluation does not report a dedicated cluttered-scene test with annotated target products and background distractors. Its curated benchmark uses a small set of product photos and image-level augmentations; results from it should not be treated as measured performance on multi-product backgrounds. Before calibrating thresholds for this case, add labeled examples of the same target product across different scenes and negative pairs where only a background item is shared.
 
 ### 7.13 ML Algorithms & Pipeline Reference
 
