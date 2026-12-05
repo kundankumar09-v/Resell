@@ -4,7 +4,12 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageOps
-import imagehash, pdqhash
+import imagehash
+
+try:
+    import pdqhash
+except ImportError:  # Docker image currently cannot build pdqhash on Linux.
+    pdqhash = None
 
 TRANSFORMS = ["plain", "mirror", "r90", "r180", "r270", "vflip"]
 TRANSFORM_GROUPS = {"plain": (0,0), "r90": (1,0), "r180": (2,0), "r270": (3,0), "mirror": (0,1), "vflip": (2,1)}
@@ -41,7 +46,13 @@ def compute_phash(img): return str(imagehash.phash(img))
 def compute_phash_variants(img): return {t: compute_phash(_apply_transform(img, t)) for t in TRANSFORMS}
 
 def compute_pdq(img):
-    """256-bit PDQ hex + quality 0-100 (plain orientation)."""
+    """256-bit PDQ hex + quality 0-100 (plain orientation).
+
+    PDQ is optional: when pdqhash is unavailable the service still runs with
+    pHash-only duplicate detection rather than failing to import.
+    """
+    if pdqhash is None:
+        return "", 0.0
     bits, quality = pdqhash.compute(np.asarray(img))
     return np.packbits(bits).tobytes().hex(), float(quality)
 
@@ -58,7 +69,9 @@ class ImageHashes:
     def plain(self): return self.phash_variants["plain"]
 
 def hamming_hex(a, b):
-    if not a or not b: return 4096
+    # PDQ hashes are 256 bits / 64 hex chars; pHash is 64 bits / 16 chars.
+    # Return a per-hash-type maximum rather than a fixed 4096.
+    if not a or not b: return max(len(a or ""), len(b or "")) * 4
     try: return bin(int(a,16) ^ int(b,16)).count("1")
     except ValueError: return sum(c1 != c2 for c1, c2 in zip(a, b))
 
@@ -145,7 +158,7 @@ class ListingRecord:
 @dataclass
 class HashHit:
     listing_id: str; seller_id: str; status: str
-    phash_dist: int; phash_probe_variant: str; phash_stored_variant: str
+    phash_dist: Optional[int]; phash_probe_variant: str; phash_stored_variant: str
     relationship: str; pdq_dist: Optional[int]; from_tombstone: bool; is_exact: bool
     def __repr__(self):
         tag = "TOMBSTONE" if self.from_tombstone else self.status
@@ -167,7 +180,8 @@ class HashStore:
         bk = self._tombstone_bk if record.status == "tombstone" else self._active_bk
         for label, h in record.hashes.phash_variants.items():
             mi.add(f"{record.listing_id}::{label}", h)
-        bk.add(record.listing_id, record.hashes.pdq)
+        if record.hashes.pdq:
+            bk.add(record.listing_id, record.hashes.pdq)
 
     def delete_listing(self, listing_id):
         """Move to tombstone namespace; hashes stay searchable (repost-after-delete)."""
@@ -179,7 +193,8 @@ class HashStore:
         rec.status = "tombstone"
         for label, h in rec.hashes.phash_variants.items():
             self._tombstone_mi.add(f"{listing_id}::{label}", h)
-        self._tombstone_bk.add(listing_id, rec.hashes.pdq)
+        if rec.hashes.pdq:
+            self._tombstone_bk.add(listing_id, rec.hashes.pdq)
 
     def search(self, probe, include_tombstones=True, phash_max_dist=None, pdq_max_dist=None, top_k=10):
         ph_d = self.phash_max_dist if phash_max_dist is None else phash_max_dist
@@ -191,26 +206,30 @@ class HashStore:
                     lid, stored_label = key.split("::", 1)
                     cur = best.get(lid)
                     if cur is None or d < cur["dist"]:
-                        best[lid] = {"dist": d, "probe": label, "stored": stored_label, "tomb": tomb}
+                        best[lid] = {"dist": d, "kind": "phash", "probe": label, "stored": stored_label, "tomb": tomb}
         _collect(self._active_mi, False)
         if include_tombstones: _collect(self._tombstone_mi, True)
         def _collect_pdq(bk, tomb):
+            if pdqhash is None or not probe.pdq:
+                return
             for lid, d in bk.query(probe.pdq, pq_d):
                 cur = best.get(lid)
                 if cur is None or d < cur["dist"]:
-                    best[lid] = {"dist": d, "probe": "pdq", "stored": "pdq", "tomb": tomb}
+                    best[lid] = {"dist": d, "kind": "pdq", "probe": "pdq", "stored": "pdq", "tomb": tomb}
         _collect_pdq(self._active_bk, False)
         if include_tombstones: _collect_pdq(self._tombstone_bk, True)
         hits = []
         for lid, info in best.items():
             rec = self.records.get(lid)
             if rec is None: continue
-            rel = "identical" if info["probe"] == "pdq" else relationship_of(info["probe"], info["stored"])
+            rel = "identical" if info["kind"] == "pdq" else relationship_of(info["probe"], info["stored"])
             pdq_d = hamming_hex(probe.pdq, rec.hashes.pdq)
-            hits.append(HashHit(lid, rec.seller_id, rec.status, info["dist"], info["probe"],
+            # Never write a PDQ distance (0..256) into phash_dist (0..64).
+            ph_d = info["dist"] if info["kind"] == "phash" else None
+            hits.append(HashHit(lid, rec.seller_id, rec.status, ph_d, info["probe"],
                                 info["stored"], rel, pdq_d, info["tomb"],
-                                info["dist"] <= PHASH_EXACT_MAX_DIST or pdq_d <= 12))
-        hits.sort(key=lambda h: (h.phash_dist, h.pdq_dist or 999))
+                                (ph_d is not None and ph_d <= PHASH_EXACT_MAX_DIST) or pdq_d <= 12))
+        hits.sort(key=lambda h: (h.phash_dist if h.phash_dist is not None else 999, h.pdq_dist or 999))
         return hits[:top_k]
 
     def __len__(self): return len(self.records)

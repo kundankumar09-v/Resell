@@ -1,9 +1,9 @@
 # Stage 5 v2 — hash + SSCD + identifiers + TEXT signal, 2-signal gating
-import json, re
+import json, os, re, pickle, tempfile, threading
 import numpy as np
-from dupdetect.hashing import HashStore, ListingRecord, ImageHashes
-from dupdetect.embeddings import make_embedder, ANNIndex
-from dupdetect.preprocess import preprocess_image
+from .hashing import HashStore, ListingRecord, ImageHashes
+from .embeddings import make_embedder, ANNIndex
+from .preprocess import preprocess_image
 
 _IMEI_RE = re.compile(r"\b\d{15}\b")
 _SER_RE = re.compile(r"\b(?=[A-Z0-9-]{8,20}\b)(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9-]+\b")
@@ -30,8 +30,11 @@ _SEV = {"block": 0, "review": 1, "allow": 2}
 
 class DuplicatePipeline:
     """MEASURED thresholds + 2-signal gating. Signals: hash, embedding, identifier, text."""
-    def __init__(self, thr_path="thresholds.json", model="sscd"):
-        t = json.load(open(thr_path))
+    def __init__(self, thr_path=None, model="sscd"):
+        # Resolve relative to this file, not the process CWD.
+        thr_path = thr_path or os.path.join(os.path.dirname(__file__), "thresholds.json")
+        with open(thr_path, encoding="utf-8") as fh:
+            t = json.load(fh)
         self.block_thr, self.review_from = t["block_thr"], t["review_from"]
         self.block_solo_thr = t.get("block_solo_thr", 0.80)
         self.model_name = model
@@ -40,6 +43,48 @@ class DuplicatePipeline:
         self.emb = None
         self._emb_of = {}
         self._ts = None
+        self._state_lock = threading.RLock()
+
+    def save_state(self, path):
+        """Atomically persist records, embeddings, and tombstones.
+
+        The searchable indexes are deliberately rebuilt on restore: their
+        internal bucket/tree implementation is an optimisation, while these
+        records are the durable source of truth.
+        """
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with self._state_lock:
+            payload = {"version": 1, "records": self.store.records,
+                       "embeddings": self._emb_of}
+            fd, tmp = tempfile.mkstemp(prefix=".dupdetect-", dir=os.path.dirname(path) or ".")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    pickle.dump(payload, out, protocol=pickle.HIGHEST_PROTOCOL)
+                    out.flush(); os.fsync(out.fileno())
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp): os.unlink(tmp)
+
+    def load_state(self, path):
+        if not os.path.exists(path): return False
+        with open(path, "rb") as src:
+            payload = pickle.load(src)
+        records = payload.get("records", {})
+        embeddings = payload.get("embeddings", {})
+        store = HashStore()
+        ann = None
+        for record in records.values():
+            store.add_listing(record)
+            vec = embeddings.get(record.listing_id)
+            if vec is None:
+                vec = record.meta.get("vec")
+            if vec is not None:
+                vec = np.asarray(vec, dtype=np.float32)
+                if ann is None: ann = ANNIndex(vec.shape[0])
+                ann.add(record.listing_id, vec, tombstone=(record.status == "tombstone"))
+        with self._state_lock:
+            self.store, self.ann, self._emb_of = store, ann, embeddings
+        return True
 
     def _embedder(self):
         if self.emb is None: self.emb = make_embedder(self.model_name)
@@ -47,7 +92,7 @@ class DuplicatePipeline:
 
     def _text(self):
         if self._ts is None:
-            from dupdetect.text_signal import TextSignal
+            from .text_signal import TextSignal
             self._ts = TextSignal()
         return self._ts
 
@@ -121,7 +166,7 @@ class DuplicatePipeline:
             same_seller = rec is not None and rec.seller_id == seller_id
             tomb = c.get("tomb", False) or (h is not None and h.from_tombstone)
             id_match = bool(probe_idents) and rec is not None and set(probe_idents) & set(rec.identifiers)
-            hash_hit = h is not None and (h.phash_dist <= 14 or (h.pdq_dist or 999) <= 32)
+            hash_hit = h is not None and ((h.phash_dist is not None and h.phash_dist <= 14) or (h.pdq_dist or 999) <= 32)
 
             text_hit, text_sim = False, 0.0
             if rec is not None and qtext:

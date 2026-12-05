@@ -1,9 +1,67 @@
 # Stage 2 — SSCD copy-detection embedding + HNSW + threshold calibration.
-import os, time
+import os, time, urllib.request, ipaddress, socket, logging
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 import numpy as np
 from PIL import Image
+
+logger = logging.getLogger("ml-service.dupdetect.embeddings")
+
+# SSRF protection for model downloads
+_MAX_RESPONSE_SIZE = 200 * 1024 * 1024  # 200 MB max for model checkpoints
+_REQUEST_TIMEOUT = 60  # seconds
+_ALLOWED_SCHEMES = {"https"}  # Only HTTPS for model downloads
+
+def _is_private_ip(host: str) -> bool:
+    """Check if host resolves to a private/internal IP address."""
+    try:
+        ips = socket.getaddrinfo(host, None)
+        for ip_info in ips:
+            ip = ip_info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(ip)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved:
+                    return True
+            except ValueError:
+                continue
+    except (socket.gaierror, socket.herror):
+        return True
+    return False
+
+def _validate_url(url: str) -> bool:
+    """Validate URL scheme and block private/internal IPs to prevent SSRF."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in _ALLOWED_SCHEMES:
+            return False
+        if not parsed.hostname:
+            return False
+        if _is_private_ip(parsed.hostname):
+            return False
+        if parsed.hostname in {"169.254.169.254", "metadata.google.internal", "metadata.azure.com"}:
+            return False
+        return True
+    except Exception:
+        return False
+
+def _download_with_validation(url: str, dest_path: str, timeout: int = _REQUEST_TIMEOUT, max_size: int = _MAX_RESPONSE_SIZE) -> None:
+    """Download a file with SSRF protection and size limits."""
+    if not _validate_url(url):
+        raise ValueError(f"Invalid or blocked URL: {url}")
+    
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ReSell-ML/1.0)"})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        with open(dest_path, "wb") as f:
+            downloaded = 0
+            while True:
+                chunk = response.read(8192)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if downloaded > max_size:
+                    raise ValueError(f"Download exceeds maximum allowed size ({max_size} bytes)")
+                f.write(chunk)
 
 def _imagenet_transform(size):
     import torchvision.transforms as T
@@ -42,8 +100,9 @@ class SSCDEmbedder(BaseEmbedder):
         if not os.path.exists(cache):
             os.makedirs(os.path.dirname(cache), exist_ok=True)
             print("  [sscd] downloading checkpoint (~100MB)...")
-            import urllib.request
-            tmp = cache + ".part"; urllib.request.urlretrieve(self.URL, tmp); os.replace(tmp, cache)
+            tmp = cache + ".part"
+            _download_with_validation(self.URL, tmp)
+            os.replace(tmp, cache)
         self._model = torch.jit.load(cache).eval().to(self.device)
         self._tf = _imagenet_transform(288)
     def _embed_batch_impl(self, images):
@@ -98,12 +157,19 @@ class ANNIndex:
         self._index, self._keys, self._key_set = None, [], set()
         self._deleted, self._tombstoned = set(), set()
         self._vectors, self._ef_search = [], 64
+        self._hnsw_unavailable = False
     def _ensure_hnsw(self):
-        if self._index is None:
-            import hnswlib
-            self._index = hnswlib.Index(space="cosine", dim=self.dim)
-            self._index.init_index(max_elements=self.max_elements,
-                                   ef_construction=self.ef_construction, M=self.M)
+        # hnswlib is optional. Falling back to the numpy cosine scan keeps the
+        # dupdetect service usable in images where the C++ wheel is absent.
+        if self._index is None and not self._hnsw_unavailable:
+            try:
+                import hnswlib
+                self._index = hnswlib.Index(space="cosine", dim=self.dim)
+                self._index.init_index(max_elements=self.max_elements,
+                                       ef_construction=self.ef_construction, M=self.M)
+            except Exception as exc:
+                self._hnsw_unavailable = True
+                logger.warning("hnswlib unavailable (%s) — using numpy cosine fallback", exc)
     def add(self, key, vec, tombstone=False):
         if key in self._key_set: return
         self._ensure_hnsw()

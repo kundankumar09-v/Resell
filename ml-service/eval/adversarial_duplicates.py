@@ -362,7 +362,7 @@ def run(n_groups: int = 100, uri: Optional[str] = None) -> dict:
     for v in variants:
         orig_emb = src_embs[v["group"]]
         vemb = np.array(v["embedding"], dtype=np.float32)
-        sim = float(np.dot(vemb, orig_emb) / max(1e-9, np.linalg.norm(vemb)))
+        sim = float(np.dot(vemb, orig_emb) / max(1e-9, np.linalg.norm(vemb) * np.linalg.norm(orig_emb)))
         d = hamming(v["phash"], next(o["phash"] for o in originals if o["group"] == v["group"]))
         pos_scores["emb"].append(sim)
         pos_scores["phash"].append(1 - d / 64)
