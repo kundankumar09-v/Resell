@@ -5,8 +5,8 @@ Working conventions for AI agents and contributors on this repo.
 ## SCRUM story convention
 
 - Work is tracked as `SCRUM-n` stories; commits are prefixed `SCRUM-n` (e.g. `SCRUM-27 mirror-hash duplicate detection: ...`).
-- **Next free number: SCRUM-30** (1–25 are historical; 26–29 are the SCRUM-26..29 fix series on branch `fix/scrum-26-29`).
-- New bugs discovered during a story go to a `SCRUM-30+` candidate list — do **not** fix them inside an unrelated story's commit.
+- **Next free number: SCRUM-35** (1–25 are historical; 26–29 are the SCRUM-26..29 fix series on branch `fix/scrum-26-29`; 30–34 are now taken — SCRUM-30/31 on `audit/full-engineering-audit`, SCRUM-31 server-side hash authority, SCRUM-32 non-pHash hamming guard, SCRUM-33 ML v2 pricing + duplicate fusion, SCRUM-34 Windows MobileNet local-cache loader).
+- New bugs discovered during a story go to a `SCRUM-35+` candidate list — do **not** fix them inside an unrelated story's commit.
 - One commit per story. Run the test suites before committing and report pass/fail counts.
 
 ### SCRUM-27 semantics note
@@ -21,14 +21,16 @@ Candidate note: createProduct trusts client-echoed hash/mirrorHash — now imple
 - **Never** `git add -A` or `git add .` — the tree regularly carries uncommitted WIP from other stories.
 - Untracked throwaway data (`__pycache__/`, `ml-service/eval/data/`) is gitignored — keep it that way.
 
-## Current SCRUM-30+ candidate backlog
+## Current SCRUM-35+ candidate backlog
 
 1. **Pre-existing frontend test failure:** `frontend/src/test/__tests__/theme-call.test.jsx` — `ThemeContext` does not persist `'light'` to `localStorage` on init (`expect(localStorage.getItem('resell-theme')).toBe('light')` fails; verified failing on the clean baseline before any SCRUM-26..29 changes).
-2. **First backend boot takes ~35s** while MobileNet weights are fetched over the network (`server.js` warm-up) — consider caching weights to disk or pinning a local copy.
-3. **`cvAdapter.js:31–69` `RemoteMLProvider` is an explicit stub** — logs a warning and always falls back to local heuristics, even when `ML_SERVICE_URL` is set. Real remote CV integration is deferred.
+2. **First backend boot takes ~35s** while MobileNet weights are fetched over the network (`server.js` warm-up) — consider caching weights to disk or pinning a local copy. (Partly addressed by SCRUM-34's local-cache loader; the ~70 s ML-service CLIP warm-up remains.)
+3. **`cvAdapter.js:31–69` `RemoteMLProvider` is an explicit stub** — logs a warning and always falls back to local heuristics, even when `ML_SERVICE_URL` is set. Real remote CV integration is deferred. (Resolved by SCRUM-33 — the stub was removed.)
 4. **Dead config remnants:** `CNN_SIMILARITY_THRESHOLD`, `SIFT_THRESHOLD`, `DUPLICATE_CHECK_TIMEOUT` are defaulted in `validateEnv.js` but never read anywhere.
 5. **Dead code:** `backend/src/services/chatService.js` exports broadcast helpers imported by no file — `sockets/index.js` reimplements equivalent logic inline (drift-prone).
-6. **`hashing sha256 fallback` in `imageHash.js:113,115`** — when sharp is unavailable, a non-perceptual sha256 slice is stored; those images are invisible to pHash duplicate checks.
+6. **`hashing sha256 fallback` in `imageHash.js:113,115`** — when sharp is unavailable, a non-perceptual sha256 slice is stored; those images are invisible to pHash duplicate checks. (Resolved by SCRUM-32 — the sha256 fallback no longer feeds hamming comparisons.)
+7. **Backend full-suite flakiness under `jest --runInBand`:** the old `backend/package.json` test script was `jest --runInBand --detectOpenHandles --forceExit`. A full run took ~50 min and failed 19/630 tests with 30 s `beforeEach` hook timeouts (e.g. `possession.test.js`); the identical suite passes 635/635 under `jest --maxWorkers=2`. Note: the suites do **not** share the live `resell` database — `jest.global.setup.js` boots a per-run `mongodb-memory-server` and overrides `MONGODB_URI` (verified: zero test-fixture categories in the live DB). The cause is the single long-lived Jest process retaining TF.js/sharp handles under `--detectOpenHandles`, not application logic. **Resolved by SCRUM-35** — `test` is now `jest --maxWorkers=2` (`forceExit`/`detectOpenHandles` remain set in the `jest` config block; `--runInBand` and `--maxWorkers` are mutually exclusive in Jest).
+8. **`images[].cnnFeatures` holds two different vector spaces (pre-existing, found during SCRUM-35 verification):** the live worker (`backend/src/workers/imageProcessor.js:542–548`) posts to the ML service `/extract-cnn`, which is a compatibility shim over `extract_image_embedding()` and therefore returns **512-D CLIP** (verified: byte-identical to `/embed`, L2 = 1.0000) — it writes those 512-D vectors into the field the schema documents as "1280D MobileNetV2 features" (`backend/src/models/Product.js:60`). Meanwhile `backend/scripts/backfill_visual_features.js` (SCRUM-33) writes true **1280-D MobileNetV2** vectors there via the backend's own `extractMobileNetFeatures()`. `productFingerprint.cosineSimilarity` returns `null` on a length mismatch, so a worker-processed listing (512-D) compared against a backfilled listing (1280-D) is silently skipped — the "MobileNetV2" duplicate layer reports unavailable rather than matching. Fix direction: have the worker call the in-process `extractMobileNetFeatures()` (the ML service has no MobileNet — it is CLIP-only), matching the schema and the SCRUM-33 benchmark, and re-backfill existing listings.
 
 ## Out of scope (deferred — do not touch without an explicit story)
 
@@ -37,7 +39,7 @@ Candidate note: createProduct trusts client-echoed hash/mirrorHash — now imple
 - Stripe checkout, offers, orders
 - Identity/provenance beyond what exists, seller trust score
 - Admin panel, multi-currency / exchange rates
-- `cvAdapter.js` RemoteMLProvider stub (see SCRUM-30+ #3)
+- `cvAdapter.js` RemoteMLProvider stub (resolved by SCRUM-33 — see SCRUM-35+ #3)
 
 ## Commands
 
