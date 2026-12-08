@@ -19,6 +19,10 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
+# Load .env configuration before any other imports that might read env vars
+from dotenv import load_dotenv
+load_dotenv()
+
 from models.clip_model import (
     initialize_clip,
     is_model_loaded,
@@ -561,6 +565,7 @@ def fraud_check_endpoint(req: FraudCheckRequest):
 # ── 3. Price Estimation Endpoint ───────────────────────────────────
 
 @app.post("/price-estimate")
+@app.post("/price/estimate")
 def price_estimate_endpoint(req: PriceEstimateRequest):
     """
     Estimate fair market price and uncertainty intervals (p25, median, p75)

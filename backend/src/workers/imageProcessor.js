@@ -31,36 +31,26 @@ const workerImageUrl = (imageUrl) => {
   try {
     const parsed = new URL(imageUrl);
     if (['localhost', '127.0.0.1'].includes(parsed.hostname)) {
-      return `${internalBase.replace(/\/$/, '')}${parsed.pathname}${parsed.search}`;
+      return ``;
     }
   } catch { /* retain the original URL and let the normal fetch report errors */ }
   return imageUrl;
 };
 
-(async () => {
-  // The queue module resolves its shared Redis connection asynchronously —
-  // wait for it before constructing the BullMQ Worker. Exit non-zero when
-  // Redis is unavailable so the container restart policy retries.
-  try {
-    await queues.whenConnected;
-    await connectDB();
-  } catch (err) {
-    console.error('[Worker] Redis or MongoDB unavailable, exiting:', err.message);
-    process.exit(1);
+// Register this worker's job handler with the queues module so the same
+// handler runs under both BullMQ (Redis) and the Redis-free in-process
+// fallback when Redis is unavailable.
+queues.registerHandler('image-processing', handleImageJob);
+
+// --- Extracted job handler (shared by BullMQ worker and in-process fallback) ---
+async function handleImageJob(job) {
+  // Handle recovery sweep job
+  if (job.name === 'analysis-recovery-sweep') {
+    const stats = await runRecoveryScan();
+    return { success: true, stats };
   }
 
-  const { connection } = queues;
-
-  const imageProcessingWorker = new Worker(
-    'image-processing',
-    async (job) => {
-    // Handle recovery sweep job
-    if (job.name === 'analysis-recovery-sweep') {
-      const stats = await runRecoveryScan();
-      return { success: true, stats };
-    }
-
-    const { productId, images, productData, correlationId } = job.data;
+  const { productId, images, productData, correlationId } = job.data;
     const ANALYSIS_VERSION = '1.0';
     const MAX_ATTEMPTS = 3;
 
@@ -761,32 +751,52 @@ const workerImageUrl = (imageUrl) => {
       }
       throw error;
     }
-  },
-  {
-    connection,
-    concurrency: 2,
   }
-);
+  // When run directly as a worker process, start the BullMQ consumer.
+  // When imported as a module, handleImageJob is already registered with
+  // queues.registerHandler above — the in-process fallback in queues/index.js
+  // will process jobs using this handler when Redis is unavailable.
+  if (require.main === module) {
+    (async () => {
+      try {
+        await queues.whenConnected;
+        await connectDB();
+      } catch (err) {
+        console.error(
+          '[ImageWorker] Redis or MongoDB unavailable — in-process queue will handle jobs instead:',
+          err.message
+        );
+        return;
+      }
 
-  imageProcessingWorker.on('completed', (job) => {
-    console.log(`[Worker] Job ${job.id} completed`);
-  });
+      const { connection } = queues;
 
-  imageProcessingWorker.on('failed', (job, err) => {
-    console.error(`[Worker] Job ${job?.id} failed:`, err.message);
-  });
+      const imageProcessingWorker = new Worker(
+        'image-processing',
+        handleImageJob,
+        { connection, concurrency: 2 }
+      );
 
-  console.log('[Worker] Image processing worker started');
+      imageProcessingWorker.on('completed', (job) => {
+        console.log(`[ImageWorker] Job ${job.id} completed`);
+      });
 
-  process.on('SIGINT', async () => {
-    console.log('[Worker] Shutting down...');
-    await imageProcessingWorker.close();
-    process.exit(0);
-  });
+      imageProcessingWorker.on('failed', (job, err) => {
+        console.error(`[ImageWorker] Job ${job?.id} failed:`, err.message);
+      });
 
-  process.on('SIGTERM', async () => {
-    console.log('[Worker] Shutting down...');
-    await imageProcessingWorker.close();
-    process.exit(0);
-  });
-})();
+      console.log('[ImageWorker] Image processing worker started');
+
+      process.on('SIGINT', async () => {
+        console.log('[ImageWorker] Shutting down...');
+        await imageProcessingWorker.close();
+        process.exit(0);
+      });
+
+      process.on('SIGTERM', async () => {
+        console.log('[ImageWorker] Shutting down...');
+        await imageProcessingWorker.close();
+        process.exit(0);
+      });
+    })();
+  }

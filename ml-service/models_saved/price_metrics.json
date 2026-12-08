@@ -1,0 +1,45 @@
+{
+  "validation": {
+    "count": 69,
+    "mae": 49.81095249296745,
+    "medae": 36.46742388503014,
+    "mape_pct": 14.74765827865763,
+    "interval_coverage_pct": 95.65217391304348,
+    "interval_mean_width": 314.91754152344447
+  },
+  "test": {
+    "count": 69,
+    "mae": 47.56163102569906,
+    "medae": 40.66040676641455,
+    "mape_pct": 19.08655052524041,
+    "interval_coverage_pct": 88.40579710144928,
+    "interval_mean_width": 309.2453672113798
+  },
+  "baselines": {
+    "train_median": {
+      "count": 69,
+      "mae": 196.70289584173673,
+      "medae": 155.50001525878906,
+      "mape_pct": 81.36359613098772
+    },
+    "group_median_train": {
+      "count": 69,
+      "mae": 196.70289584173673,
+      "medae": 155.50001525878906,
+      "mape_pct": 81.36359613098772
+    }
+  },
+  "data_sources": [
+    "real_eval\\pricing_test.csv (347 rows)"
+  ],
+  "rows_total": 346,
+  "split": {
+    "train": 208,
+    "val": 69,
+    "test": 69
+  },
+  "categories": {
+    "smartphone": 180,
+    "laptop": 166
+  }
+}
