@@ -229,11 +229,12 @@ describe('Service Unit Tests', () => {
       expect(out.confidence).toBe(0.6);
     });
 
-    it('defaults to the ML weight env (0.7)', () => {
+    it('defaults to the ML weight env (1.0 = ML-primary)', () => {
       const local = { recommendedPrice: 100, minPrice: 85, maxPrice: 115, factors: [] };
       const ml = { suggestedPrice: 200, priceRange: { min: 170, max: 230 } };
-      expect(DEFAULT_ML_BLEND_WEIGHT).toBe(0.7);
-      expect(blendWithMl(local, ml).recommendedPrice).toBe(170);
+      expect(DEFAULT_ML_BLEND_WEIGHT).toBe(1.0);
+      // With weight=1.0, ML becomes the primary — blended price = ML price
+      expect(blendWithMl(local, ml).recommendedPrice).toBe(200);
     });
 
     it('returns local baseline untouched when ML estimate is missing', () => {
@@ -249,6 +250,22 @@ describe('Service Unit Tests', () => {
       const out = blendWithMl(local, ml, 0.7);
       expect(out.source).toBe('ml-service');
       expect(out.recommendedPrice).toBe(200);
+    });
+
+    it('ML-primary: with weight=1.0 uses ML price as recommendedPrice when both available', () => {
+      const local = { recommendedPrice: 100, minPrice: 85, maxPrice: 115, confidence: 0.6, factors: ['local'], explanation: 'local', source: 'heuristic' };
+      const ml = { suggestedPrice: 200, priceRange: { min: 170, max: 230 }, explanation: 'ml', factors: ['ml'] };
+      const out = blendWithMl(local, ml, 1.0);
+      expect(out.recommendedPrice).toBe(200); // ML takes full weight
+      expect(out.source).toBe('hybrid');
+    });
+
+    it('ML-primary: with weight=0 falls back to local heuristic only', () => {
+      const local = { recommendedPrice: 100, minPrice: 85, maxPrice: 115, confidence: 0.6, factors: ['local'], explanation: 'local', source: 'heuristic' };
+      const ml = { suggestedPrice: 200, priceRange: { min: 170, max: 230 }, explanation: 'ml' };
+      const out = blendWithMl(local, ml, 0);
+      expect(out.recommendedPrice).toBe(100); // Local only
+      expect(out.source).toBe('heuristic');
     });
   });
 

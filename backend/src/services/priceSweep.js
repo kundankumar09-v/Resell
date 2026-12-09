@@ -22,7 +22,17 @@ async function sweepStalePrices({ enqueue }) {
       { 'aiAnalysis.priceRecommendation.refinedAt': { $exists: false } },
       { 'aiAnalysis.priceRecommendation.refinedAt': null },
     ],
-    'aiAnalysis.priceRecommendation.refinementAttempts': { $lt: MAX_REFINEMENT_ATTEMPTS },
+    // Attempt count may be absent on listings created before the counter was
+    // added, or overwritten by an older refinement writer. Treat both as 0.
+    $and: [
+      {
+        $or: [
+          { 'aiAnalysis.priceRecommendation.refinementAttempts': { $exists: false } },
+          { 'aiAnalysis.priceRecommendation.refinementAttempts': null },
+          { 'aiAnalysis.priceRecommendation.refinementAttempts': { $lt: MAX_REFINEMENT_ATTEMPTS } },
+        ],
+      },
+    ],
   })
     .limit(SWEEP_BATCH_SIZE)
     .select('_id title aiAnalysis.priceRecommendation')
