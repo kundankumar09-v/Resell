@@ -9,7 +9,7 @@ const {
   orientationHashesFromBuffer,
 } = require('../services/imageHash');
 const { createCVProvider } = require('../services/cvAdapter');
-const { analyzeDetectedObjects } = require('../services/imageClassifier');
+const { analyzeDetectedObjects, extractMobileNetFeatures } = require('../services/imageClassifier');
 const { extractColorHistogram, downloadImageBuffer } = require('../services/imageUtils');
 const cvProvider = createCVProvider();
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
@@ -161,6 +161,15 @@ async function handleImageJob(job) {
           console.warn('[Worker] Multi-object analysis warning:', err.message);
         }
 
+        // Whole-image MobileNetV2 CNN embedding (1280-D) for the duplicate
+        // pipeline. Extracted in-process because the ML service is CLIP-only:
+        // its /extract-cnn endpoint is a compatibility shim that returns a
+        // 512-D CLIP vector, and storing that in cnnFeatures would put the
+        // field in a different vector space than the one the duplicate
+        // pipeline compares. extractMobileNetFeatures never throws — a
+        // corrupt buffer yields null and the field is simply left unset.
+        const cnnFeatures = await extractMobileNetFeatures(buffer);
+
         results.push({
           url: image.url,
           publicId: image.publicId,
@@ -169,6 +178,7 @@ async function handleImageJob(job) {
           rotationHashes,
           vflipHash,
           colorHistogram,
+          cnnFeatures: Array.isArray(cnnFeatures) ? cnnFeatures : [],
           detectedObjects,
           detectedImageWidth,
           detectedImageHeight,
@@ -456,7 +466,8 @@ async function handleImageJob(job) {
             isPrimary: idx === 0,
             perceptualHash: r.hash,
             colorHistogram: r.colorHistogram,
-            productType: 'unknown',
+            cnnFeatures: r.cnnFeatures,
+            productType: r.analysis?.predictedCategory || 'unknown',
           })),
           aiAnalysis: {
             classification: {
@@ -516,12 +527,13 @@ async function handleImageJob(job) {
         throw new Error('Product not found');
       }
 
-      // Extract CNN features for duplicate detection (async, non-blocking)
-      // This is done in background to not slow down the worker. The visual
-      // risk assessment below waits for the main flow's riskAssessment write
-      // to complete first (mainFlowDone), so the supporting visual signal can
-      // never be overwritten by the main flow's product.save() — and can
-      // never overwrite it either.
+      // Visual fingerprint comparison runs in the background so it never
+      // slows the worker down. The main flow's images array (including the
+      // 1280-D cnnFeatures vector) is already persisted above, so the
+      // comparison reads a complete document. It waits for the main flow's
+      // riskAssessment write to complete first (mainFlowDone), so the
+      // supporting visual signal can never be overwritten by the main
+      // flow's product.save() — and can never overwrite it either.
       let resolveMainFlowDone;
       const mainFlowDone = new Promise((resolve) => {
         resolveMainFlowDone = resolve;
@@ -529,38 +541,6 @@ async function handleImageJob(job) {
 
       setImmediate(async () => {
         try {
-          const axios = require('axios');
-          // The ML FastAPI service listens on 8000; 5000 is the backend itself
-          // and has no /extract-cnn route (the wrong fallback silently broke
-          // CNN feature extraction whenever ML_SERVICE_URL was unset).
-          const mlServiceUrl = process.env.ML_SERVICE_URL || 'http://localhost:8000';
-          const mlClient = axios.create({ baseURL: mlServiceUrl, timeout: 15000 });
-
-          for (const image of images) {
-            if (image.url) {
-              try {
-                const response = await mlClient.post('/extract-cnn', { imageUrl: workerImageUrl(image.url) });
-                if (response.data?.features?.length) {
-                  // Update product with CNN features
-                  await Product.findByIdAndUpdate(productId, {
-                    $set: {
-                      'images.$[elem].cnnFeatures': response.data.features,
-                      'images.$[elem].productType': response.data.product_type || 'unknown',
-                    },
-                  }, {
-                    arrayFilters: [{ 'elem.url': image.url }],
-                  });
-                }
-              } catch (e) {
-                // ML unavailability is a warning, never a fraud signal —
-                // listing creation does not depend on the ML service.
-                console.warn(`[Worker] CNN extraction failed for ${image.url}:`, e.message);
-              }
-            }
-          }
-
-          // Wait until the main flow has finished writing its riskAssessment
-          // so the visual signal below cannot be lost or clobbered.
           await mainFlowDone;
 
           // Visual product fingerprint comparison (SCRUM-25): CNN features
@@ -800,3 +780,5 @@ async function handleImageJob(job) {
       });
     })();
   }
+
+module.exports = { handleImageJob };

@@ -30,6 +30,9 @@ const { extractMobileNetFeatures } = require('../src/services/imageClassifier');
 
 const SEED_IMAGE_DIR = path.resolve(__dirname, '..', 'public', 'seed-images');
 
+const CNN_FEATURE_DIM = 1280;
+const CLIP_EMBEDDING_DIM = 512;
+
 const parseArgs = () => {
   const args = process.argv.slice(2);
   const options = { force: false, limit: null };
@@ -60,8 +63,8 @@ const fetchClipEmbedding = async (localPath, mlServiceUrl, attempts = 3) => {
     try {
       const response = await client.post('/embed', { imageUrl: localPath });
       const embedding = response.data?.embedding;
-      if (!Array.isArray(embedding) || embedding.length !== 512) {
-        throw new Error(`unexpected embedding length: ${embedding?.length}`);
+      if (!Array.isArray(embedding) || embedding.length !== CLIP_EMBEDDING_DIM) {
+        throw new Error(`expected ${CLIP_EMBEDDING_DIM}-D CLIP embedding, got ${embedding?.length ?? 0}`);
       }
       return embedding;
     } catch (error) {
@@ -101,10 +104,10 @@ const main = async () => {
 
   for (const product of products) {
     const images = Array.isArray(product.images) ? product.images : [];
-    const hasCnn = images.some(
-      (image) => Array.isArray(image.cnnFeatures) && image.cnnFeatures.length > 0
-    );
-    const hasClip = Array.isArray(product.embedding) && product.embedding.length === 512;
+    const hasCnn = images.every(
+      (image) => Array.isArray(image.cnnFeatures) && image.cnnFeatures.length === CNN_FEATURE_DIM
+    ) && images.length > 0;
+    const hasClip = Array.isArray(product.embedding) && product.embedding.length === CLIP_EMBEDDING_DIM;
 
     if (!options.force && hasCnn && hasClip) {
       summary.skipped += 1;
@@ -115,8 +118,12 @@ const main = async () => {
     let changed = false;
 
     for (const image of images) {
-      if (!options.force && Array.isArray(image.cnnFeatures) && image.cnnFeatures.length > 0) {
+      const existing = Array.isArray(image.cnnFeatures) ? image.cnnFeatures : [];
+      if (!options.force && existing.length === CNN_FEATURE_DIM) {
         continue;
+      }
+      if (existing.length > 0) {
+        console.log(`[backfill] ${product._id} replacing ${existing.length}-D cnnFeatures (expected ${CNN_FEATURE_DIM}-D)`);
       }
       const localPath = resolveLocalImagePath(image.url);
       if (!localPath) {
@@ -126,8 +133,8 @@ const main = async () => {
       try {
         const buffer = fs.readFileSync(localPath);
         const features = await extractMobileNetFeatures(buffer);
-        if (!Array.isArray(features) || features.length === 0) {
-          throw new Error('empty CNN feature vector');
+        if (!Array.isArray(features) || features.length !== CNN_FEATURE_DIM) {
+          throw new Error(`expected ${CNN_FEATURE_DIM}-D CNN feature vector, got ${features?.length ?? 0}`);
         }
         image.cnnFeatures = features;
         summary.cnnWritten += 1;
@@ -139,7 +146,7 @@ const main = async () => {
       }
     }
 
-    if (!options.force && Array.isArray(product.embedding) && product.embedding.length === 512) {
+    if (!options.force && Array.isArray(product.embedding) && product.embedding.length === CLIP_EMBEDDING_DIM) {
       continue;
     }
     const primaryLocalPath = resolveLocalImagePath(images[0]?.url);
