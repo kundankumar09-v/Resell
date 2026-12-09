@@ -24,7 +24,7 @@ const {
 const computerVision = require('../services/computerVision');
 const SHARED_LIMITS = require('../constants');
 const { buildPriceRecommendation } = require('./pricingController');
-const { detectRisk, assessCategoryAgreement } = require('../services/fraudDetection');
+const { detectRisk, assessCategoryAgreement, redactRiskAssessment } = require('../services/fraudDetection');
 const {
   verifyOwnershipForListing,
   verifyPossession,
@@ -35,6 +35,22 @@ const {
 const { isIdentifierEligible, isIdentifierTypeValidForCategory, createProvenanceEvent, verifyProvenanceChain } = require('../services/provenance');
 const { findSimilar } = require('../services/similarProducts');
 const { imageProcessingQueue } = require('../queues');
+
+/**
+ * §3.4 — granular risk factors are admin-only. Every non-admin product
+ * payload carries the generalized riskFactorCategories instead of the raw
+ * detection strings, which would otherwise expose internal thresholds.
+ */
+const redactProductRisk = (product) => {
+  if (!product?.aiAnalysis?.riskAssessment) return product;
+  product.aiAnalysis.riskAssessment = redactRiskAssessment(product.aiAnalysis.riskAssessment);
+  return product;
+};
+
+const redactProductsRisk = (products = []) => {
+  for (const product of products) redactProductRisk(product);
+  return products;
+};
 
 const buildFilters = (query) => {
   const filter = { status: 'active' };
@@ -116,6 +132,13 @@ const getProducts = async (req, res, next) => {
       Product.countDocuments(filter),
     ]);
 
+    // Granular risk factors are admin-only (§3.4): every non-admin listing
+    // response carries the generalized riskFactorCategories instead.
+    const isAdminViewer = req.user?.role === 'admin';
+    if (!isAdminViewer) {
+      redactProductsRisk(items);
+    }
+
     res.json({
       success: true,
       items,
@@ -162,6 +185,10 @@ const getProduct = async (req, res, next) => {
         product.aiAnalysis.duplicateAssessment = undefined;
         product.aiAnalysis.bundleNote = undefined;
       }
+    } else if (product.aiAnalysis && req.user?.role !== 'admin') {
+      // The seller sees their own risk signal, but only the generalized
+      // categories — granular factor strings stay admin-only (§3.4).
+      redactProductRisk(product);
     }
 
     res.json({ success: true, product });
@@ -804,6 +831,10 @@ const createProduct = async (req, res, next) => {
       .populate('category', 'name slug')
       .populate('seller', 'name avatar');
 
+    if (req.user?.role !== 'admin') {
+      redactProductRisk(populated);
+    }
+
     res.status(201).json({
       success: true,
       product: populated,
@@ -1024,6 +1055,10 @@ const updateProduct = async (req, res, next) => {
         .populate('category', 'name slug')
         .populate('seller', 'name avatar');
 
+      if (req.user?.role !== 'admin') {
+        redactProductRisk(populated);
+      }
+
       return res.json({ success: true, product: populated });
     }
 
@@ -1058,6 +1093,10 @@ const updateProduct = async (req, res, next) => {
       const populated = await Product.findById(product._id)
         .populate('category', 'name slug')
         .populate('seller', 'name avatar');
+
+      if (req.user?.role !== 'admin') {
+        redactProductRisk(populated);
+      }
 
       return res.json({ success: true, product: populated });
     }
@@ -1225,6 +1264,10 @@ const updateProduct = async (req, res, next) => {
       .populate('category', 'name slug')
       .populate('seller', 'name avatar');
 
+    if (req.user?.role !== 'admin') {
+      redactProductRisk(populated);
+    }
+
     res.json({ success: true, product: populated });
   } catch (err) {
     next(err);
@@ -1347,6 +1390,10 @@ const markAsSold = async (req, res, next) => {
         sellerId: req.user._id.toString(),
         eventType: 'sold',
       });
+    }
+
+    if (req.user?.role !== 'admin') {
+      redactProductRisk(product);
     }
 
     res.json({ success: true, product });
@@ -1496,6 +1543,10 @@ const getMyProducts = async (req, res, next) => {
       .populate('category', 'name slug')
       .sort({ createdAt: -1 });
 
+    if (req.user?.role !== 'admin') {
+      redactProductsRisk(items);
+    }
+
     res.json({ success: true, items });
   } catch (err) {
     next(err);
@@ -1514,6 +1565,9 @@ const getBrands = async (req, res, next) => {
 const getSimilarProducts = async (req, res, next) => {
   try {
     const items = await findSimilar(req.params.id, 8);
+    if (req.user?.role !== 'admin') {
+      redactProductsRisk(items);
+    }
     res.json({ success: true, items });
   } catch (err) {
     next(err);

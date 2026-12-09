@@ -168,7 +168,12 @@ describe('Product Identity & Provenance', () => {
       }).expect(201);
 
       expect(res2.body.identityStatus.warnings.length).toBeGreaterThan(0);
-      expect(res2.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res2.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res2.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'identity_concern'
+      );
+      const persisted = await Product.findById(res2.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('multiple active listings')
       );
     });
@@ -313,7 +318,12 @@ describe('Product Identity & Provenance', () => {
       }).expect(201);
 
       expect(res.body.product.aiAnalysis.riskAssessment.riskScore).toBeGreaterThanOrEqual(35);
-      expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'possible_duplicate_image'
+      );
+      const persisted = await Product.findById(res.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('Duplicate image detected')
       );
     });
@@ -341,15 +351,19 @@ describe('Product Identity & Provenance', () => {
       }).expect(201);
 
       const assessment = res2.body.product.aiAnalysis.riskAssessment;
+      const persisted = await Product.findById(res2.body.product._id);
+      const persistedFactors = persisted.aiAnalysis.riskAssessment.factors;
       // Image reuse is still detected (supporting signal)...
-      expect(assessment.factors).toContainEqual(
+      expect(assessment.factors).toEqual([]);
+      expect(assessment.riskFactorCategories).toContain('possible_duplicate_image');
+      expect(persistedFactors).toContainEqual(
         expect.stringContaining('Duplicate image detected')
       );
       // ...but the verified transfer means this is NOT automatically flagged as fraud
-      expect(assessment.factors).not.toContainEqual(
+      expect(persistedFactors).not.toContainEqual(
         expect.stringContaining('different owner')
       );
-      expect(assessment.factors).not.toContainEqual(
+      expect(persistedFactors).not.toContainEqual(
         expect.stringContaining('No verified ownership transfer')
       );
       expect(assessment.riskLevel).not.toBe('high');

@@ -182,7 +182,12 @@ describe('Mirror-hash duplicate detection at creation + upload', () => {
     // The fraud engine flags the duplicate as a risk signal
     expect(res.body.product.aiAnalysis.riskAssessment).toBeDefined();
     expect(res.body.product.aiAnalysis.riskAssessment.riskScore).toBeGreaterThanOrEqual(35);
-    expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+    expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+    expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+      'possible_duplicate_image'
+    );
+    const persisted = await Product.findById(res.body.product._id);
+    expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
       expect.stringContaining('Duplicate image detected')
     );
   });

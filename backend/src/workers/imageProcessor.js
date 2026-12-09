@@ -13,14 +13,78 @@ const { analyzeDetectedObjects, extractMobileNetFeatures } = require('../service
 const { extractColorHistogram, downloadImageBuffer } = require('../services/imageUtils');
 const cvProvider = createCVProvider();
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
-const { detectRisk, fuseFraudScores } = require('../services/fraudDetection');
+const { detectRisk, fuseFraudScores, mapFactorToCategory } = require('../services/fraudDetection');
 const {
   assessCategoryAgreement,
   assessCrossCategoryImageRepost,
 } = require('../services/fraudDetection');
+const { assessDuplicate } = require('../services/duplicatePipeline');
 const { cosineSimilarity } = require('../services/textSimilarity');
-const dupClient = require('../services/dupClient'); // dupdetect v2 (shadow)
+const dupClient = require('../services/dupClient');
 const { runRecoveryScan } = require('../utils/analysisRecovery');
+
+/**
+ * Local four-layer duplicate assessment for a listing. It is the decision of
+ * record whenever the DupDetect v2 service is unavailable, so a failure here
+ * degrades to "no local assessment" instead of aborting the job.
+ */
+async function assessLocalDuplicate(productId) {
+  try {
+    const fresh = await Product.findById(productId);
+    if (!fresh) return null;
+    return await assessDuplicate({ product: fresh });
+  } catch (err) {
+    console.warn(`[Worker] Local duplicate assessment unavailable for ${productId}: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * Persist the merged duplicate assessment (local pipeline + remote verdict).
+ *
+ * The merged decision follows the rank ALLOW < REVIEW < BLOCK. A REVIEW
+ * decision is routed to the admin duplicate-review queue without touching the
+ * listing status. A BLOCK decision holds the listing for moderation, but only
+ * while enforcement mode is active (DUPDETECT_SHADOW=false) — in shadow mode
+ * the assessment is recorded for the admin queue and the listing stays
+ * published.
+ */
+async function persistDuplicateAssessment(productId, localAssessment, resolution) {
+  const local = localAssessment || {};
+  const existing = await Product.findById(productId)
+    .select('aiAnalysis.duplicateAssessment.reviewStatus')
+    .lean();
+  const existingReviewStatus = existing?.aiAnalysis?.duplicateAssessment?.reviewStatus;
+  const reviewStatus = ['confirmed_duplicate', 'not_duplicate'].includes(existingReviewStatus)
+    ? existingReviewStatus
+    : resolution.decision === 'ALLOW'
+    ? 'not_required'
+    : 'pending';
+
+  const remoteReasons = Array.isArray(resolution.reasons) ? resolution.reasons : [];
+  const reasons = [
+    ...(Array.isArray(local.reasons) ? local.reasons : []),
+    ...remoteReasons.map((reason) => `dupdetect-v2: ${reason}`),
+  ];
+
+  const assessment = {
+    ...local,
+    decision: resolution.decision,
+    reasons,
+    reviewStatus,
+    assessedAt: new Date(),
+  };
+
+  const update = { $set: { 'aiAnalysis.duplicateAssessment': assessment } };
+
+  if (resolution.decision === 'BLOCK' && !resolution.shadowed) {
+    update.$set.status = 'pendingReview';
+    update.$set.isFlagged = true;
+    update.$set.flagReason = 'Duplicate content detected — listing held for moderator review';
+  }
+
+  await Product.findByIdAndUpdate(productId, update);
+}
 
 // Local uploads expose browser-facing localhost URLs. Workers run in separate
 // containers, so fetch the same backend asset through Compose DNS internally.
@@ -611,11 +675,22 @@ async function handleImageJob(job) {
           v2FraudProbability: mlFraud.fraudProbability,
         });
 
+        // The v2 reasons join the v1 factors so a fused escalation never hides
+        // the detection that produced it. The factor list stays admin-only
+        // (redacted for non-admin payloads); the public surface uses the
+        // generalized categories.
+        const mlFraudReasons = Array.isArray(mlFraud.fraudReasons) ? mlFraud.fraudReasons : [];
+        const fusedFactors = [...new Set([...risk.factors, ...mlFraudReasons])];
+        const fusedCategories = [
+          ...new Set([...risk.riskFactorCategories, ...mlFraudReasons.map(mapFactorToCategory)]),
+        ];
+
+        product.fraudScore = fusion.riskScore;
         product.aiAnalysis.riskAssessment = {
           riskScore: fusion.riskScore,
           riskLevel: fusion.riskLevel,
-          factors: risk.factors,
-          riskFactorCategories: risk.riskFactorCategories,
+          factors: fusedFactors,
+          riskFactorCategories: fusedCategories,
           v1RiskScore: fusion.v1RiskScore,
           v2FraudProbability: fusion.v2FraudProbability,
           fusionMode: fusion.fusionMode,
@@ -645,36 +720,41 @@ async function handleImageJob(job) {
           },
         });
 
-        // ---- DupDetect v2 shadow hook (new pipeline, log-only) ----------
-        // Ask the v2 service for a verdict on the cover image + text and
-        // register the listing in its store. SHADOW mode: verdicts are only
-        // logged next to the legacy assessment; status is never changed.
+        // ---- DupDetect v2 enforcement hook --------------------------------
+        // The local four-layer pipeline produces the baseline assessment and
+        // the remote v2 verdict is merged into it under the §3.1 gate. A
+        // remote timeout or network failure degrades silently: the local
+        // decision stands and the v2 service never blocks a listing.
         try {
-          const verdict = await dupClient.queryDuplicate({
-            listingId: productId,
-            sellerId: product.seller?._id || product.seller,
-            imageBuffer: coverBuffer,
-            title: productData.title,
-            description: productData.description,
-          }, { correlationId });
-          dupClient.logShadowVerdict(productId, verdict, {
-            legacy: product.aiAnalysis?.duplicateAssessment?.decision || 'n/a',
-          });
-          if (dupClient.shouldEnforce(verdict)) {
-            const reasons = verdict.reasons || [];
-            await Product.findByIdAndUpdate(productId, {
-              $set: {
-                status: 'pendingReview',
-                isFlagged: true,
-                flagReason: `DupDetect v2: ${reasons.join('; ') || 'block verdict'}`,
-                'aiAnalysis.duplicateAssessment': {
-                  decision: verdict.decision, score: verdict.score,
-                  match: verdict.match || null, reasons,
-                  source: 'dupdetect-v2', assessedAt: new Date(),
-                },
-              },
-            });
+          const localAssessment = await assessLocalDuplicate(productId);
+
+          let verdict = null;
+          try {
+            verdict = await dupClient.queryDuplicate({
+              listingId: productId,
+              sellerId: product.seller?._id || product.seller,
+              imageBuffer: coverBuffer,
+              title: productData.title,
+              description: productData.description,
+            }, { correlationId });
+          } catch (queryErr) {
+            log('warn', `dupdetect v2 query unavailable for ${productId}: ${queryErr.message}`);
           }
+
+          const resolution = dupClient.resolveDuplicateDecision({
+            verdict,
+            localDecision: localAssessment?.decision || 'ALLOW',
+          });
+
+          dupClient.logShadowVerdict(productId, verdict, {
+            legacy: resolution.localDecision,
+            effective: resolution.remoteDecisionEffective,
+            merged: resolution.decision,
+            shadowed: resolution.shadowed,
+          });
+
+          await persistDuplicateAssessment(productId, localAssessment, resolution);
+
           await dupClient.addListing({
             listingId: productId,
             sellerId: product.seller?._id || product.seller,
@@ -683,7 +763,7 @@ async function handleImageJob(job) {
             description: productData.description,
           }, { correlationId });
         } catch (dupErr) {
-          log('warn', `dupdetect v2 shadow hook failed for ${productId}: ${dupErr.message}`);
+          log('warn', `dupdetect v2 enforcement hook failed for ${productId}: ${dupErr.message}`);
         }
       } finally {
         // The main flow's riskAssessment write is done (or has failed) —

@@ -252,6 +252,28 @@ const mapFactorToCategory = (factor) => {
 };
 
 /**
+ * Redact a risk assessment for a non-admin payload (§3.4).
+ *
+ * Granular factor strings expose internal detection thresholds, so buyers and
+ * sellers only ever receive the generalized riskFactorCategories. The factor
+ * list is emptied instead of removed so the payload shape stays stable for
+ * every consumer; admins keep the full factors.
+ */
+const redactRiskAssessment = (riskAssessment) => {
+  if (!riskAssessment || typeof riskAssessment !== 'object') return riskAssessment;
+  const factors = Array.isArray(riskAssessment.factors) ? riskAssessment.factors : [];
+  const categories =
+    Array.isArray(riskAssessment.riskFactorCategories) && riskAssessment.riskFactorCategories.length
+      ? [...new Set(riskAssessment.riskFactorCategories)]
+      : [...new Set(factors.map(mapFactorToCategory))];
+  return {
+    ...riskAssessment,
+    factors: [],
+    riskFactorCategories: categories,
+  };
+};
+
+/**
  * Build the full 64-bit pHash set for a product's stored analysis: normal,
  * mirror, rotation (90/180/270) and vertical-flip entries. Guarantees every
  * duplicate check compares the complete hash set regardless of which fields
@@ -1214,6 +1236,7 @@ module.exports = {
   fuseFraudScores,
   RISK_FACTOR_CATEGORIES,
   mapFactorToCategory,
+  redactRiskAssessment,
   VISUAL_PRODUCT_SIMILARITY_SIGNAL,
   VISUAL_SIGNAL_WEIGHTS: IDENTITY_SIGNAL_WEIGHTS,
   IMAGE_TEXT_MISMATCH_SIGNAL,

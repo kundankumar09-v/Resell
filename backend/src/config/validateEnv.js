@@ -55,7 +55,11 @@ const OPTIONAL_WITH_DEFAULTS = {
   // IDENTIFIER_HASH_SALT is intentionally NOT defaulted here — production
   // must set it explicitly (provenance.js handles the local fallback).
   DUPDETECT_SERVICE_URL: 'http://localhost:8100',
+  // SCRUM-40 — DupDetect v2 enforcement. SHADOW=true keeps the v2 verdict
+  // log-only; ALLOW_BLOCK=false caps a remote BLOCK at REVIEW so a
+  // mis-calibrated thresholds.json can never auto-block a listing.
   DUPDETECT_SHADOW: 'true',
+  DUPDETECT_ALLOW_BLOCK: 'false',
   DUPDETECT_TIMEOUT_MS: '15000',
   MOBILENET_MODEL_URL: '',
   MAX_IMAGE_SIZE: '10485760',

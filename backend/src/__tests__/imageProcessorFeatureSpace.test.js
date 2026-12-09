@@ -33,14 +33,17 @@ jest.mock('../services/mlClient', () => ({
   checkHealth: jest.fn(async () => false),
 }));
 
-jest.mock('../services/dupClient', () => ({
-  queryDuplicate: jest.fn(async () => null),
-  addListing: jest.fn(async () => null),
-  deleteListing: jest.fn(async () => null),
-  logShadowVerdict: jest.fn(),
-  shouldEnforce: jest.fn(() => false),
-  checkHealth: jest.fn(async () => false),
-}));
+jest.mock('../services/dupClient', () => {
+  const actual = jest.requireActual('../services/dupClient');
+  return {
+    ...actual,
+    queryDuplicate: jest.fn(async () => null),
+    addListing: jest.fn(async () => null),
+    deleteListing: jest.fn(async () => null),
+    logShadowVerdict: jest.fn(),
+    checkHealth: jest.fn(async () => false),
+  };
+});
 
 const imageClassifier = require('../services/imageClassifier');
 const { extractMobileNetFeatures } = imageClassifier;
