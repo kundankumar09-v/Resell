@@ -5,8 +5,8 @@ Working conventions for AI agents and contributors on this repo.
 ## SCRUM story convention
 
 - Work is tracked as `SCRUM-n` stories; commits are prefixed `SCRUM-n` (e.g. `SCRUM-27 mirror-hash duplicate detection: ...`).
-- **Next free number: SCRUM-38** (1–25 are historical; 26–29 are the SCRUM-26..29 fix series on branch `fix/scrum-26-29`; 30–37 are now taken — SCRUM-30/31 on `audit/full-engineering-audit`, SCRUM-31 server-side hash authority, SCRUM-32 non-pHash hamming guard, SCRUM-33 ML v2 pricing + duplicate fusion, SCRUM-34 Windows MobileNet local-cache loader, SCRUM-35 jest `--maxWorkers=2` runner, SCRUM-36 worker writes true 1280-D MobileNetV2 `cnnFeatures`, SCRUM-37 repository-wide AI guardrail specification).
-- New bugs discovered during a story go to a `SCRUM-38+` candidate list — do **not** fix them inside an unrelated story's commit.
+- **Next free number: SCRUM-39** (1–25 are historical; 26–29 are the SCRUM-26..29 fix series on branch `fix/scrum-26-29`; 30–38 are now taken — SCRUM-30/31 on `audit/full-engineering-audit`, SCRUM-31 server-side hash authority, SCRUM-32 non-pHash hamming guard, SCRUM-33 ML v2 pricing + duplicate fusion, SCRUM-34 Windows MobileNet local-cache loader, SCRUM-35 jest `--maxWorkers=2` runner, SCRUM-36 worker writes true 1280-D MobileNetV2 `cnnFeatures`, SCRUM-37 repository-wide AI guardrail specification, SCRUM-38 degradation + duplicate-gate integration tests).
+- New bugs discovered during a story go to a `SCRUM-39+` candidate list — do **not** fix them inside an unrelated story's commit.
 - One commit per story. Run the test suites before committing and report pass/fail counts.
 
 ### SCRUM-27 semantics note
@@ -21,7 +21,7 @@ Candidate note: createProduct trusts client-echoed hash/mirrorHash — now imple
 - **Never** `git add -A` or `git add .` — the tree regularly carries uncommitted WIP from other stories.
 - Untracked throwaway data (`__pycache__/`, `ml-service/eval/data/`) is gitignored — keep it that way.
 
-## Current SCRUM-38+ candidate backlog
+## Current SCRUM-39+ candidate backlog
 
 1. **Pre-existing frontend test failure:** `frontend/src/test/__tests__/theme-call.test.jsx` — `ThemeContext` does not persist `'light'` to `localStorage` on init (`expect(localStorage.getItem('resell-theme')).toBe('light')` fails; verified failing on the clean baseline before any SCRUM-26..29 changes).
 2. **First backend boot takes ~35s** while MobileNet weights are fetched over the network (`server.js` warm-up) — consider caching weights to disk or pinning a local copy. (Partly addressed by SCRUM-34's local-cache loader; the ~70 s ML-service CLIP warm-up remains.)
