@@ -45,7 +45,7 @@ const saleSchema = new mongoose.Schema(
       enum: Object.keys(VALID_TRANSITIONS),
       default: 'pending_payment',
     },
-    stripeSessionId: { type: String, default: null, sparse: true },
+    stripeSessionId: { type: String, default: null },
     stripePaymentIntentId: { type: String, default: null },
     stripeRefundId: { type: String, default: null },
     paymentStatus: {
@@ -70,10 +70,17 @@ const saleSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-saleSchema.index({ stripeSessionId: 1 }, { sparse: true, unique: true });
 saleSchema.index({ buyer: 1, createdAt: -1 });
 saleSchema.index({ seller: 1, createdAt: -1 });
 saleSchema.index({ status: 1 });
+
+// Partial unique index: only enforce uniqueness for non-null stripeSessionId values.
+// Using $ne: null which is widely supported in partial filter expressions.
+// background: false ensures index is built before returning (helps in test environments).
+saleSchema.index(
+  { stripeSessionId: 1 },
+  { unique: true, partialFilterExpression: { stripeSessionId: { $ne: null } }, background: false }
+);
 
 saleSchema.methods.canTransition = function (newStatus) {
   const allowed = VALID_TRANSITIONS[this.status];

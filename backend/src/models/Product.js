@@ -96,6 +96,24 @@ const productSchema = new mongoose.Schema(
       p75: { type: Number, default: 0 },
     },
 
+    // ──────────────────────────────────────────────────────────────
+    // Analysis Lifecycle — tracks the asynchronous AI/ML pipeline state
+    // Separate from product publication status (active/sold/pending/etc.)
+    // ──────────────────────────────────────────────────────────────
+    analysisStatus: {
+      type: String,
+      enum: ['pending', 'processing', 'completed', 'failed'],
+      default: 'pending',
+      index: true,
+    },
+    analysisAttempts: { type: Number, default: 0 },
+    analysisStartedAt: { type: Date, default: null },
+    analysisCompletedAt: { type: Date, default: null },
+    analysisFailedAt: { type: Date, default: null },
+    analysisError: { type: String, default: '' },
+    analysisVersion: { type: String, default: '1.0' },
+    lastAnalysisAttemptAt: { type: Date, default: null },
+
     // Physical-product identity (serial/IMEI/VIN registry entry)
     productIdentity: {
       type: mongoose.Schema.Types.ObjectId,
@@ -399,7 +417,6 @@ productSchema.index({ 'aiAnalysis.riskAssessment.riskScore': -1 });
 
 // Duplicate detection indexes
 productSchema.index({ 'duplicateInfo.isDuplicate': 1, status: 1 });
-productSchema.index({ 'duplicateInfo.duplicateOf': 1 });
 productSchema.index({ 'images.perceptualHash': 1, status: 1 });
 productSchema.index({ 'images.cnnFeatures': 1 }); // For future vector search
 // SCRUM-30: LSH nibble-bucket index backing the duplicate pipeline's indexed
