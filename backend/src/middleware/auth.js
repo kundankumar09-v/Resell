@@ -56,11 +56,15 @@ const optionalAuth = async (req, res, next) => {
     let token;
     if (req.headers.authorization?.startsWith('Bearer ')) {
       token = req.headers.authorization.split(' ')[1];
+    } else if (req.cookies?.access_token) {
+      token = req.cookies.access_token;
     }
     if (token) {
       const decoded = verifyToken(token);
-      const user = await User.findById(decoded.id);
-      if (user && user.isActive) req.user = user;
+      if (!(decoded.jti && isBlacklisted(decoded.jti))) {
+        const user = await User.findById(decoded.id);
+        if (user && user.isActive) req.user = user;
+      }
     }
   } catch (err) {
     /* ignore */

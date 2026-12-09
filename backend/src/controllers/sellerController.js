@@ -42,6 +42,8 @@ const getSellerProfile = async (req, res, next) => {
 
 const getSellerTrust = async (req, res, next) => {
   try {
+    const user = await User.findById(req.params.id);
+    if (!user) throw new AppError('Seller not found', 404, 'NOT_FOUND');
     const trust = await calculateTrustScore(req.params.id);
     res.json({ success: true, trust });
   } catch (err) {
