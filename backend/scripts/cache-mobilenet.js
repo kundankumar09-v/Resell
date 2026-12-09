@@ -9,12 +9,13 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-// TensorFlow.js MobileNet model URLs
 const MOBILENET_BASE_URL = 'https://storage.googleapis.com/tfjs-models/savedmodel/mobilenet_v2_1.0_224';
 const MODEL_FILES = [
   'model.json',
-  'group1-shard1of2.bin',
-  'group1-shard2of2.bin',
+  'group1-shard1of4',
+  'group1-shard2of4',
+  'group1-shard3of4',
+  'group1-shard4of4',
 ];
 
 const CACHE_DIR = path.join(__dirname, '..', '..', '.mobilenet-cache', 'mobilenet_v2_1.0_224');
@@ -35,7 +36,7 @@ async function downloadFile(url, dest) {
       });
     });
     req.on('error', (err) => {
-      fs.unlink(dest, () => {}); // Clean up partial file
+      fs.unlink(dest, () => {});
       reject(err);
     });
   });
@@ -44,21 +45,20 @@ async function downloadFile(url, dest) {
 async function cacheMobileNetWeights() {
   console.log('[Cache] Caching MobileNet weights...');
   console.log(`[Cache] Destination: ${CACHE_DIR}`);
-  
-  // Create cache directory
+
   if (!fs.existsSync(CACHE_DIR)) {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
   }
-  
+
   for (const file of MODEL_FILES) {
     const url = `${MOBILENET_BASE_URL}/${file}`;
     const dest = path.join(CACHE_DIR, file);
-    
+
     if (fs.existsSync(dest)) {
       console.log(`[Cache] ${file} already exists, skipping`);
       continue;
     }
-    
+
     console.log(`[Cache] Downloading ${file}...`);
     try {
       await downloadFile(url, dest);
@@ -68,12 +68,11 @@ async function cacheMobileNetWeights() {
       throw err;
     }
   }
-  
+
   console.log('[Cache] MobileNet weights cached successfully!');
   console.log(`[Cache] Set MOBILENET_MODEL_URL=file://${CACHE_DIR.replace(/\\/g, '/')}/model.json in your .env`);
 }
 
-// Run if called directly
 if (require.main === module) {
   cacheMobileNetWeights().catch((err) => {
     console.error('[Cache] Fatal error:', err.message);
