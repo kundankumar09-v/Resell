@@ -8,3 +8,4 @@ hnswlib>=0.8
 torch>=2.0
 rapidfuzz>=3.0
 requests>=2.31
+python-dotenv>=1.0

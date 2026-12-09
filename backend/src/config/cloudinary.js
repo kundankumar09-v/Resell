@@ -1,5 +1,8 @@
 const cloudinary = require('cloudinary').v2;
 const AppError = require('../utils/AppError');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 
 let cloudinaryConfigured = false;
 
@@ -29,6 +32,23 @@ if (cloudinaryConfigured) {
 const uploadToCloudinary = (fileBuffer, folder = 'resell') => {
   return new Promise((resolve, reject) => {
     if (!cloudinaryConfigured) {
+      if (process.env.NODE_ENV !== 'production') {
+        const uploadDir = path.join(__dirname, '..', '..', 'public', 'uploads');
+        const filename = `${crypto.randomUUID()}.jpg`;
+        try {
+          fs.mkdirSync(uploadDir, { recursive: true });
+          const outputPath = path.join(uploadDir, filename);
+          require('sharp')(fileBuffer).jpeg({ quality: 90 }).toFile(outputPath)
+            .then((info) => resolve({
+              url: `${process.env.LOCAL_UPLOAD_PUBLIC_URL || 'http://localhost:5000'}/public/uploads/${filename}`,
+              publicId: `local/${filename}`,
+              width: info.width,
+              height: info.height,
+            }))
+            .catch(reject);
+        } catch (err) { reject(err); }
+        return;
+      }
       return reject(new AppError(
         'Cloudinary not configured. Please set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET in .env with real credentials from https://cloudinary.com/console',
         500,
@@ -69,6 +89,11 @@ const uploadToCloudinary = (fileBuffer, folder = 'resell') => {
 };
 
 const deleteFromCloudinary = async (publicId) => {
+  if (String(publicId || '').startsWith('local/')) {
+    const localPath = path.join(__dirname, '..', '..', 'public', 'uploads', path.basename(publicId));
+    try { fs.unlinkSync(localPath); } catch {}
+    return;
+  }
   if (!cloudinaryConfigured) return;
   try {
     await cloudinary.uploader.destroy(publicId);

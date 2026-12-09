@@ -1,10 +1,48 @@
 # 10 evasion attacks ported 1:1 from the repo's adversarial eval.
-import os, time, urllib.request, io
+import os, time, urllib.request, io, ipaddress, socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
+from urllib.parse import urlparse
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 Image.MAX_IMAGE_PIXELS = 89_478_485
+
+# SSRF protection constants
+_MAX_RESPONSE_SIZE = 10 * 1024 * 1024  # 10 MB max response
+_REQUEST_TIMEOUT = 20  # seconds
+_ALLOWED_SCHEMES = {"http", "https"}
+
+def _is_private_ip(host: str) -> bool:
+    """Check if host resolves to a private/internal IP address."""
+    try:
+        ips = socket.getaddrinfo(host, None)
+        for ip_info in ips:
+            ip = ip_info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(ip)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved:
+                    return True
+            except ValueError:
+                continue
+    except (socket.gaierror, socket.herror):
+        return True
+    return False
+
+def _validate_url(url: str) -> bool:
+    """Validate URL scheme and block private/internal IPs to prevent SSRF."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in _ALLOWED_SCHEMES:
+            return False
+        if not parsed.hostname:
+            return False
+        if _is_private_ip(parsed.hostname):
+            return False
+        if parsed.hostname in {"169.254.169.254", "metadata.google.internal", "metadata.azure.com"}:
+            return False
+        return True
+    except Exception:
+        return False
 VARIANTS = ["crop35", "rotate15", "color_shift", "watermark", "mirror",
             "screenshot", "collage", "crop_mirror", "rotate_color", "watermark_crop"]
 _PICSUM_IDS = list(range(1, 120))
@@ -72,11 +110,21 @@ VARIANT_FNS: Dict[str, Callable] = {
 
 def _download_one(url, path, timeout=20):
     try:
+        # SSRF protection: validate URL before fetching
+        if not _validate_url(url):
+            print(f"  blocked unsafe URL: {url}")
+            return False
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; ReSell-DupDetect/3.0)"})
-        with urllib.request.urlopen(req, timeout=timeout) as r: data = r.read()
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            # Limit response size
+            data = r.read(_MAX_RESPONSE_SIZE + 1)
+            if len(data) > _MAX_RESPONSE_SIZE:
+                print(f"  response too large: {url}")
+                return False
         Image.open(io.BytesIO(data)).convert("RGB").save(path, "JPEG", quality=90)
         return True
-    except Exception: return False
+    except Exception:
+        return False
 
 def collect_source_images(n_groups, images_dir, use_own_dir=None):
     """Own photos > previously cached > Picsum real photographs (threaded)."""

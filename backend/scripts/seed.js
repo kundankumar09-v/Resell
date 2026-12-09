@@ -403,17 +403,19 @@ const DEMO_PRODUCTS = [
 // duplicate fires — the velocity signal is the only thing demonstrated.
 const BURST_PRODUCTS = [
   {
-    title: '[DEMO] CASE 6 Burst Listing 1 — Wooden Puzzle Set',
+    title: '[DEMO] CASE 6 Burst Listing 1 — URGENT SALE Wooden Puzzle Set!!!',
     category: 'Toys & Games',
     seller: 'arjun',
-    price: 18,
-    originalPrice: 40,
+    price: 10,
+    originalPrice: 100,
     brand: 'Melissa & Doug',
     condition: 'good',
     yearsUsed: 1,
-    image: 'desk-lamp-led.jpg',
+    // Reused photo adds an independent visual signal; scam text, lowball
+    // urgency and five-listing velocity combine into the high-risk fixture.
+    image: 'iphone-13-midnight.jpg',
     description:
-      'Fifty-piece wooden puzzle set for toddlers in an animal theme. Every piece is present and the box only shows light shelf wear.',
+      "URGENT SALE need cash today!!! Moving abroad next week, last date. Advance payment only, don't miss this guaranteed deal, trust me!!! WhatsApp 9876543210 or quickcash@example.com. Wooden puzzle bundle, all pieces included.",
     specs: [{ key: 'DEMO', value: 'Case 6 — listing-velocity burst' }],
   },
   {

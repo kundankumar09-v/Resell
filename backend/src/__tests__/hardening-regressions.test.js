@@ -51,6 +51,10 @@ jest.mock('../services/imageHash', () => {
     mirrorPerceptualHashFromBuffer: jest.fn(async (buffer) =>
       hashFromBuffer(buffer).split('').reverse().join('')
     ),
+    orientationHashesFromBuffer: jest.fn(async (buffer) => {
+      const h = hashFromBuffer(buffer);
+      return { rotationHashes: [h, h, h], vflipHash: h.split('').reverse().join('') };
+    }),
   };
 });
 

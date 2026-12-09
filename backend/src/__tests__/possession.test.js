@@ -362,7 +362,9 @@ describe('Proof of Possession & Stolen Product Integration', () => {
 
       expect(resale.body.identityStatus.status).toBe('active');
       expect(resale.body.identityStatus.warnings).toHaveLength(0);
-      expect(resale.body.product.aiAnalysis.riskAssessment.factors).not.toContainEqual(
+      expect(resale.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      const persisted = await Product.findById(resale.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).not.toContainEqual(
         expect.stringContaining('different owner')
       );
 

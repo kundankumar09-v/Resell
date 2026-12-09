@@ -3,6 +3,7 @@ const Product = require('../models/Product');
 const Category = require('../models/Category');
 const AppError = require('../utils/AppError');
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
+const { estimatePrice, blendWithMl } = require('../services/mlClient');
 
 const CONDITION_VALUES = ['new', 'like-new', 'good', 'fair', 'poor'];
 
@@ -19,13 +20,49 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 
 const resolveCategory = async (value) => {
   if (!value) return null;
-  if (mongoose.isValidObjectId(value)) {
-    const category = await Category.findById(value).select('name').lean();
+  
+  // Try to extract ObjectId from various formats
+  let objectIdValue = value;
+  
+  // Handle Buffer directly
+  if (Buffer.isBuffer(value)) {
+    objectIdValue = value.toString('hex');
+  } else if (value && typeof value === 'object') {
+    // Check for Mongoose ObjectId (has toString method returning valid ObjectId)
+    if (typeof value.toString === 'function') {
+      const str = value.toString();
+      if (mongoose.isValidObjectId(str)) {
+        objectIdValue = str;
+      }
+    }
+    // Check for _bsontype
+    if (!mongoose.isValidObjectId(objectIdValue) && value._bsontype === 'ObjectId') {
+      objectIdValue = value.toString();
+    }
+    // Check for buffer property
+    if (!mongoose.isValidObjectId(objectIdValue) && value.buffer) {
+      try {
+        const str = value.buffer;
+        const bytes = new Uint8Array(str.length);
+        for (let i = 0; i < str.length; i++) {
+          bytes[i] = str.charCodeAt(i) & 0xFF;
+        }
+        const buf = Buffer.from(bytes);
+        objectIdValue = buf.toString('hex');
+      } catch (e) {
+        // fallback
+      }
+    }
+  }
+  
+  if (mongoose.isValidObjectId(objectIdValue)) {
+    const category = await Category.findById(objectIdValue).select('name').lean();
     if (!category) return null;
     return category;
   }
+  
   const category = await Category.findOne({
-    name: new RegExp(`^${escapeRegex(String(value).trim())}$`, 'i'),
+    name: new RegExp(`^${escapeRegex(String(objectIdValue).trim())}$`, 'i'),
   })
     .select('name')
     .lean();
@@ -105,7 +142,7 @@ const buildPriceRecommendation = async (input = {}) => {
       input.productId && mongoose.isValidObjectId(input.productId) ? input.productId : null,
   });
 
-  return calculateRecommendedPrice({
+  const local = await calculateRecommendedPrice({
     category,
     brand: input.brand || '',
     model: input.model || '',
@@ -118,6 +155,42 @@ const buildPriceRecommendation = async (input = {}) => {
     currencyCode,
     comparableListings,
   });
+
+  const mlInput = {
+    category: category?.name || category || input.category || '',
+    brand: input.brand || '',
+    model: input.model || '',
+    originalPrice,
+    yearsUsed,
+    condition,
+    specifications,
+  };
+  const useMl = process.env.SUGGEST_PRICE_USE_ML
+    ? process.env.SUGGEST_PRICE_USE_ML !== 'false'
+    : process.env.NODE_ENV !== 'test';
+  if (useMl) {
+    try {
+      const ml = await Promise.race([
+        estimatePrice({
+          listing: mlInput,
+          comparables: comparableListings.map((c) => ({
+            price: c.price,
+            originalPrice: c.originalPrice,
+            condition: c.condition,
+            category: String(c.category?._id || c.category || ''),
+            brand: c.brand,
+            model: c.model,
+          })),
+          kNeighbors: 5,
+        }),
+        new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+      ]);
+      if (ml) return blendWithMl(local, ml);
+    } catch (_) {
+      // deterministic JS fallback below
+    }
+  }
+  return { ...local, source: local.source || 'heuristic' };
 };
 
 const recommendPrice = async (req, res, next) => {

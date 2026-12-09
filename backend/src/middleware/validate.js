@@ -60,7 +60,18 @@ const createProductValidation = [
   body('location.state').optional().isString(),
   body('location.country').optional().isString(),
   body('images').isArray({ min: SHARED_LIMITS.MIN_IMAGES }).withMessage('At least 3 images are required'),
-  body('images.*.url').notEmpty().withMessage('Image URL is required').isURL().withMessage('Invalid image URL'),
+  body('images.*.url').notEmpty().withMessage('Image URL is required').custom((value) => {
+    const isPublicUrl = require('validator').isURL(value);
+    if (isPublicUrl) return true;
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        const parsed = new URL(value);
+        if (['localhost', '127.0.0.1'].includes(parsed.hostname) &&
+            parsed.port === '5000' && parsed.pathname.startsWith('/public/uploads/')) return true;
+      } catch {}
+    }
+    throw new Error('Invalid image URL');
+  }),
   body('images.*.publicId').notEmpty().withMessage('Image publicId is required'),
   body('images.*.hash').optional().isString(),
   handleValidation,

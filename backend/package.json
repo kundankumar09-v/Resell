@@ -8,7 +8,7 @@
     "dev": "nodemon src/server.js",
     "dev:restart": "nodemon src/server.js",
     "seed": "node scripts/seed.js",
-    "test": "jest --runInBand --detectOpenHandles --forceExit",
+    "test": "jest --maxWorkers=2",
     "test:watch": "jest --watch",
     "worker": "node src/workers/imageProcessor.js",
     "worker:price": "node src/workers/priceAnalyzer.js"
@@ -35,9 +35,10 @@
     "mongoose": "^8.7.0",
     "morgan": "^1.11.0",
     "multer": "^2.5.0",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "socket.io": "^4.8.0",
-    "stripe": "^17.0.0"
+    "stripe": "^17.0.0",
+    "uuid": "^14.0.3"
   },
   "overrides": {
     "qs": "^6.16.1"
@@ -69,6 +70,12 @@
       "json"
     ],
     "forceExit": true,
-    "detectOpenHandles": true
+    "detectOpenHandles": true,
+    "transformIgnorePatterns": [
+      "node_modules/(?!uuid)"
+    ],
+    "moduleNameMapper": {
+      "^uuid$": "<rootDir>/src/__mocks__/uuid.js"
+    }
   }
 }

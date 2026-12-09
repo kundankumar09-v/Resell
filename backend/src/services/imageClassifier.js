@@ -24,6 +24,16 @@ try {
   sharp = null;
 }
 
+let fs;
+let path;
+try {
+  fs = require('fs');
+  path = require('path');
+} catch {
+  fs = null;
+  path = null;
+}
+
 try {
   tf = require('@tensorflow/tfjs');
   mobilenet = require('@tensorflow-models/mobilenet');
@@ -461,6 +471,151 @@ const analyzeDetectedObjects = async (imageBuffer, metadata = {}) => {
   }
 };
 /**
+ * Load a MobileNet graph model straight from a local TF.js cache directory.
+ *
+ * TF.js's HTTP loader cannot read `file://` URLs on Windows (it fails with
+ * "fetch failed"), so `mobilenet.load({ modelUrl: 'file://...' })` never
+ * works here — the whole MobileNet layer silently degraded to "unavailable",
+ * which disabled the CNN branch of duplicate detection.
+ *
+ * This reads `model.json` plus every weight shard from disk and rebuilds the
+ * graph model with `tf.io.fromMemory`. The returned object mirrors the parts
+ * of `@tensorflow-models/mobilenet`'s MobileNetImpl that the rest of this
+ * service uses: `infer(img, embedding)`, `classify(img, topk)`, `version`
+ * and `alpha`.
+ *
+ * Returns null when the cache is missing or malformed — the caller then falls
+ * back to the normal network load.
+ */
+const loadMobileNetFromLocalCache = async (modelUrl) => {
+  if (!tf || !fs || !path) return null;
+
+  let modelJsonPath;
+  try {
+    // Strip the file:// scheme (and any query string) to get a plain path.
+    // `file:///c/Users/...` -> `/c/Users/...` (the third slash is the
+    // POSIX root anchor, NOT a path separator to drop — dropping it would
+    // turn an absolute Windows path into a CWD-relative one).
+    const withoutScheme = String(modelUrl).replace(/^file:\/\//i, '').split('?')[0];
+
+    // Windows drive-letter paths come in two flavours: `/c/Users/...`
+    // (POSIX separators) and `/c:/Users/...` (Windows separators). Both
+    // must become the native `c:\Users\...` form — otherwise `path.resolve`
+    // treats `/c/Users/...` as a path rooted at the current drive and
+    // silently points at `C:\c\Users\...`.
+    const driveMatch = withoutScheme.match(/^\/([a-z]):?(\/|$)/i);
+    let normalized;
+    if (driveMatch) {
+      const rest = withoutScheme.slice(driveMatch[0].length).replace(/\//g, path.sep);
+      normalized = `${driveMatch[1].toLowerCase()}:${path.sep}${rest}`;
+    } else {
+      normalized = withoutScheme;
+    }
+
+    // resolve() anchors the path against the CWD when it is still relative.
+    modelJsonPath = path.resolve(normalized);
+  } catch {
+    return null;
+  }
+
+  const cacheDir = path.dirname(modelJsonPath);
+  if (!fs.existsSync(modelJsonPath)) return null;
+
+  let modelJson;
+  try {
+    modelJson = JSON.parse(fs.readFileSync(modelJsonPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!modelJson?.modelTopology || !Array.isArray(modelJson?.weightsManifest)) return null;
+
+  const groups = modelJson.weightsManifest;
+  const specs = [];
+  const shardBuffers = [];
+
+  for (const group of groups) {
+    const paths = Array.isArray(group.paths) ? group.paths : [];
+    const shardData = [];
+    for (const shardPath of paths) {
+      const absolute = path.join(cacheDir, shardPath);
+      if (!fs.existsSync(absolute)) return null;
+      shardData.push(fs.readFileSync(absolute));
+    }
+    const combined = Buffer.concat(shardData);
+    // tf.io.fromMemory expects the concatenated bytes in manifest order.
+    shardBuffers.push(combined);
+    for (const weight of Array.isArray(group.weights) ? group.weights : []) {
+      specs.push({ name: weight.name, shape: weight.shape, dtype: weight.dtype });
+    }
+  }
+
+  const weights = Buffer.concat(shardBuffers);
+  const graphModel = await tf.loadGraphModel(
+    tf.io.fromMemory(
+      modelJson.modelTopology,
+      specs,
+      weights.buffer.slice(weights.byteOffset, weights.byteOffset + weights.byteLength)
+    )
+  );
+
+  const IMAGE_SIZE = 224;
+  const EMBEDDING_NODE = 'module_apply_default/MobilenetV2/Logits/AvgPool';
+
+  // Input range for the stock MobileNetV2 1.0/224 tfhub model. The
+  // tfjs-models package reads this from MODEL_INFO when it loads the model
+  // itself; when the graph is rebuilt from disk we must supply it explicitly
+  // or the predictions differ from the network-loaded model.
+  const inputMin = 0;
+  const inputMax = 1;
+
+  return {
+    version: '2.00',
+    alpha: '1.00',
+    model: graphModel,
+    inputMin,
+    inputMax,
+    normalizationConstant: (inputMax - inputMin) / 255,
+
+    infer(img, embedding = false) {
+      return tf.tidy(() => {
+        const normalized = tf.add(tf.mul(tf.cast(img, 'float32'), this.normalizationConstant), this.inputMin);
+        let resized = normalized;
+        if (img.shape[0] !== IMAGE_SIZE || img.shape[1] !== IMAGE_SIZE) {
+          resized = tf.image.resizeBilinear(normalized, [IMAGE_SIZE, IMAGE_SIZE], true);
+        }
+        const batched = tf.reshape(resized, [-1, IMAGE_SIZE, IMAGE_SIZE, 3]);
+        if (embedding) {
+          const internal = this.model.execute(batched, EMBEDDING_NODE);
+          return tf.squeeze(internal, [1, 2]);
+        }
+        const logits = this.model.predict(batched);
+        return tf.slice(logits, [0, 1], [-1, 1000]);
+      });
+    },
+
+    async classify(img, topk = 3) {
+      const logits = this.infer(img);
+      try {
+        const softmax = tf.softmax(logits);
+        const values = await softmax.data();
+        softmax.dispose();
+        const imagenet = require('@tensorflow-models/mobilenet/dist/imagenet_classes');
+        const ranked = Array.from(values)
+          .map((value, index) => ({ value, index }))
+          .sort((a, b) => b.value - a.value)
+          .slice(0, topk);
+        return ranked.map(({ value, index }) => ({
+          className: imagenet.IMAGENET_CLASSES[index],
+          probability: value,
+        }));
+      } finally {
+        logits.dispose();
+      }
+    },
+  };
+};
+
+/**
  * Load the MobileNet model (lazy, once).
  */
 const loadModel = async () => {
@@ -474,16 +629,21 @@ const loadModel = async () => {
   loadPromise = (async () => {
     try {
       console.log('[ImageClassifier] Loading MobileNet model...');
-      // Cache MobileNet weights locally to avoid 35s cold start on network fetch
-      // The model URL will be cached by TensorFlow.js in the browser's IndexedDB equivalent
-      // but in Node.js we can at least reuse the loaded model across requests
+      // Cache MobileNet weights locally to avoid 35s cold start on network fetch.
       const modelUrl = process.env.MOBILENET_MODEL_URL;
       if (modelUrl && modelUrl.startsWith('file://')) {
-        // Load from local file path - avoids network fetch
-        model = await mobilenet.load({ version: 2, alpha: 1.0, modelUrl: modelUrl });
-      } else {
-        model = await mobilenet.load({ version: 2, alpha: 1.0 });
+        // TF.js cannot fetch file:// URLs on Windows, so read the cached
+        // shards from disk and rebuild the graph model in memory.
+        const local = await loadMobileNetFromLocalCache(modelUrl);
+        if (local) {
+          model = local;
+          modelLoaded = true;
+          console.log('[ImageClassifier] MobileNet loaded from local cache');
+          return model;
+        }
+        console.warn('[ImageClassifier] Local MobileNet cache unusable, falling back to network load');
       }
+      model = await mobilenet.load({ version: 2, alpha: 1.0 });
       modelLoaded = true;
       console.log('[ImageClassifier] MobileNet loaded');
       return model;
@@ -591,6 +751,7 @@ module.exports = {
   cropDetection,
   analyzeDetectedObjects,
   extractMobileNetFeatures,
+  loadMobileNetFromLocalCache,
   IMAGENET_TO_CATEGORY,
   CONFIDENCE_THRESHOLD,
   OBJECT_DETECTION_MIN_SCORE,

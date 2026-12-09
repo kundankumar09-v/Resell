@@ -30,7 +30,7 @@ const DCT_SIZE = 32;
 // a SHA-256 digest tagged with this prefix so the two value spaces are never
 // compared against each other.
 const PHASH_HEX_LENGTH = 16;
-const SHA256_PREFIX = 'sha256:';
+const SHA256_PREFIX = 'non-perceptual:';
 const PHASH_HEX_RE = /^[0-9a-f]{16}$/;
 
 // Precomputed cosine table: COS_TABLE[x][u] = cos((2x+1)·u·π / (2·N)).
@@ -118,15 +118,14 @@ const perceptualHashFromBuffer = async (imageBuffer) => {
       return hash;
     }
 
-    // Sharp unavailable: this is NOT a perceptual hash. Tag it so the
-    // duplicate pipeline can tell the two hash types apart instead of
-    // comparing a SHA-256 digest as if it were DCT pHash.
-    return SHA256_PREFIX + crypto.createHash('sha256').update(imageBuffer).digest('hex');
+    const message = '[imageHash] Sharp unavailable — cannot compute perceptual hash (pHash). Duplicate detection requires a real perceptual hash.';
+    console.error(message);
+    throw new Error(message);
   } catch (err) {
     // Sharp failed to process the image (unsupported format, corrupt, etc.)
-    // Fall back to tagged SHA-256 so the upload can proceed but the hash
-    // will be ignored by pHash duplicate detection (correctly tagged).
-    return SHA256_PREFIX + crypto.createHash('sha256').update(imageBuffer).digest('hex');
+    const message = `[imageHash] Failed to compute perceptual hash (pHash): `;
+    console.error(message);
+    throw new Error(message);
   }
 };
 
@@ -142,7 +141,8 @@ const perceptualHashFromBuffer = async (imageBuffer) => {
  */
 const hashKind = (value) => {
   if (typeof value !== 'string' || value.length === 0) return 'empty';
-  if (value.startsWith(SHA256_PREFIX)) return 'sha256';
+  // Legacy/non-perceptual digests are never comparable as pHash.
+  if (value.startsWith(SHA256_PREFIX) || value.startsWith('sha256:')) return 'non-perceptual';
   if (PHASH_HEX_RE.test(value)) return 'pHash';
   return 'other';
 };

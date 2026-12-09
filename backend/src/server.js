@@ -81,27 +81,19 @@ app.use(
 );
 app.use(compression());
 
-// Stripe webhook needs raw body — mount BEFORE express.json()
-// This route handles its own body parsing via express.raw()
-const checkoutRoutes = require('./routes/checkoutRoutes');
-app.use('/api/checkout', checkoutRoutes);
-
 app.use(
   cors({
     origin: CLIENT_ORIGINS,
     credentials: true,
   })
 );
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Cookie parsing, correlation IDs and the global /api limiter must run BEFORE
+// any router — otherwise cookie-authenticated checkout requests 401, checkout
+// lacks a correlation header, and checkout bypasses throttling. None of these
+// middlewares consume the request body.
 app.use(cookieParser());
-app.use(mongoSanitize());
-
-app.use('/public', express.static(path.join(__dirname, '..', 'public')));
-
-if (process.env.NODE_ENV === 'development') {
-  app.use(morgan('dev'));
-}
+const { correlationIdMiddleware } = require('./middleware/correlationId');
+app.use(correlationIdMiddleware);
 
 const isTest = process.env.NODE_ENV === 'test';
 
@@ -113,6 +105,22 @@ const limiter = rateLimit({
   message: { success: false, code: 'RATE_LIMIT', message: 'Too many requests' },
 });
 if (!isTest) app.use('/api', limiter);
+
+// Stripe webhook needs raw body — mount BEFORE express.json().
+// This route handles its own body parsing via express.raw() for the webhook
+// and express.json() for the session endpoint.
+const checkoutRoutes = require('./routes/checkoutRoutes');
+app.use('/api/checkout', checkoutRoutes);
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(mongoSanitize());
+
+app.use('/public', express.static(path.join(__dirname, '..', 'public')));
+
+if (process.env.NODE_ENV === 'development') {
+  app.use(morgan('dev'));
+}
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -154,7 +162,7 @@ const offerRoutes = require('./routes/offerRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const orderRoutes = require('./routes/orderRoutes');
 const { startScheduler: startExchangeScheduler } = require('./services/exchangeRates');
-const { registerSweepJob } = require('./queues');
+const { registerSweepJob, registerRecoveryJob } = require('./queues');
 const duplicateRoutes = require('./routes/duplicateRoutes');
 const pricingRoutes = require('./routes/pricingRoutes');
 
@@ -211,6 +219,7 @@ if (require.main === module) {
         server.listen(PORT, () => {
         console.log(`[Server] Running on port ${PORT} [${process.env.NODE_ENV || 'development'}]`);
         registerSweepJob();
+        registerRecoveryJob();
         // Warm MobileNet in background to avoid ~35s cold start on first upload
         // The model is loaded from TF Hub (https://tfhub.dev) and cached by TF.js.
         // On first run, this downloads ~15MB of weights. Subsequent starts use the cache.

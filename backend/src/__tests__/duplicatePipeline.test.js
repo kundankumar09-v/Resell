@@ -196,7 +196,7 @@ describe('SCRUM-30 hash type separation', () => {
   it('classifies pHash, sha256 fallback, empty and garbage distinctly', () => {
     expect(hashKind('0000000000000000')).toBe('pHash');
     expect(hashKind('abcdef0123456789')).toBe('pHash');
-    expect(hashKind(sha())).toBe('sha256');
+    expect(hashKind(sha())).toBe('non-perceptual');
     expect(hashKind('a'.repeat(64))).toBe('other'); // untagged legacy digest
     expect(hashKind('')).toBe('empty');
     expect(hashKind(null)).toBe('empty');

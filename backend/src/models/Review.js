@@ -20,11 +20,12 @@ const reviewSchema = new mongoose.Schema(
     },
     // The qualifying verified purchase this review belongs to.
     // Set server-side only — never taken from client input.
+    // Index is declared once explicitly below (unique + sparse). Adding
+    // `index: true` here as well produced a duplicate-index warning on boot.
     sale: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Sale',
       default: null,
-      index: true,
     },
     rating: { type: Number, required: true, min: 1, max: 5 },
     comment: { type: String, default: '', maxlength: 1000 },

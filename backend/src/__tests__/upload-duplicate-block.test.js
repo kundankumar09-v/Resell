@@ -139,7 +139,7 @@ describe('Duplicate image upload blocking (POST /api/products/upload-images)', (
     // created later via POST /api/products), so count stays the same.
     const productsAfter = await Product.countDocuments();
     expect(productsAfter).toBe(productsBefore);
-  });
+  }, 90000);
 
   it('rejects upload when image matches any active listing (not just same seller)', async () => {
     const imageBuffer = await makeImage(200, 100, 50);

@@ -1,0 +1,73 @@
+{
+  "version": "real-data-v1",
+  "target_transform": "log1p_price",
+  "conformal_delta_log": 0.27665060868865776,
+  "quantiles": {
+    "low": 0.15,
+    "mid": 0.5,
+    "high": 0.85
+  },
+  "feature_names": [
+    "category_code",
+    "brand_code",
+    "condition_code",
+    "age_years",
+    "original_price",
+    "original_price_missing",
+    "ram_gb",
+    "storage_gb",
+    "spec_count",
+    "tier_pro",
+    "tier_max",
+    "tier_plus_ultra",
+    "tier_base",
+    "group_median_log_price",
+    "group_count"
+  ],
+  "encoders": {
+    "category": {
+      "laptop": 1,
+      "smartphone": 2
+    },
+    "brand": {
+      "acer": 1,
+      "apple": 2,
+      "asus": 3,
+      "dell": 4,
+      "google": 5,
+      "hp": 6,
+      "lenovo": 7,
+      "lg": 8,
+      "microsoft": 9,
+      "motorola": 10,
+      "msi": 11,
+      "oneplus": 12,
+      "razer": 13,
+      "samsung": 14,
+      "xiaomi": 15
+    },
+    "condition": {
+      "fair": 1,
+      "good": 2,
+      "like new": 3,
+      "poor": 4
+    }
+  },
+  "group_stats": {
+    "s||m||a": {
+      "median_log_price": 5.313205979041787,
+      "count": 3.0
+    },
+    "l||a||p": {
+      "median_log_price": 6.4437203620269115,
+      "count": 2.0
+    }
+  },
+  "train_rows": 208,
+  "val_rows": 69,
+  "test_rows": 69,
+  "seed": 42,
+  "data_sources": [
+    "real_eval\\pricing_test.csv (347 rows)"
+  ]
+}

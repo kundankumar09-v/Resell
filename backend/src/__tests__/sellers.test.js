@@ -26,7 +26,7 @@ describe('Seller Routes', () => {
   afterAll(async () => { await server.close(); });
 
   describe('GET /api/sellers/:id', () => {
-    it('returns seller profile', async () => {
+    it('returns seller profile without authentication (public endpoint)', async () => {
       const res = await request(app)
         .get(`/api/sellers/${sellerId}`)
         .expect(200);
@@ -43,13 +43,29 @@ describe('Seller Routes', () => {
   });
 
   describe('GET /api/sellers/:id/trust', () => {
-    it('returns trust score', async () => {
+    it('returns trust score without authentication (public endpoint)', async () => {
       const res = await request(app)
         .get(`/api/sellers/${sellerId}/trust`)
         .expect(200);
       expect(res.body.success).toBe(true);
       expect(res.body.trust).toBeDefined();
       expect(typeof res.body.trust.score).toBe('number');
+    });
+
+    it('returns trust score with valid authentication', async () => {
+      const res = await request(app)
+        .get(`/api/sellers/${sellerId}/trust`)
+        .set('Cookie', `access_token=${buyerToken}`)
+        .expect(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.trust).toBeDefined();
+    });
+
+    it('returns 404 for non-existent seller', async () => {
+      const fakeId = new mongoose.Types.ObjectId();
+      await request(app)
+        .get(`/api/sellers/${fakeId}/trust`)
+        .expect(404);
     });
   });
 

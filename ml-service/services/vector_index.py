@@ -46,8 +46,8 @@ class VectorIndex:
                 norm = np.linalg.norm(vec)
                 if norm > 0:
                     vec = vec / norm
-                valid_vectors.append(vec)
-                self.items.append(item)
+                    valid_vectors.append(vec)
+                    self.items.append(item)
 
         if valid_vectors:
             self.embeddings = np.vstack(valid_vectors)

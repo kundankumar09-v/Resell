@@ -1,6 +1,6 @@
 # Adversarial Duplicate Detection Report
 
-_Generated: 2026-10-02 07:26:34 - 100 real product images x 10 evasion variants (crops 30-40%, rotation, brightness/color shifts, watermark overlay, mirror, screenshot, collage, two-edit combinations), each posted as a different seller - 1000 duplicate postings, 2974 easy negatives (random cross-product), 2000 hard negatives (most visually similar other products, 16 same-model source pairs)_
+_Generated: 2026-11-17 13:21:55 - 100 real product images x 10 evasion variants (crops 30-40%, rotation, brightness/color shifts, watermark overlay, mirror, screenshot, collage, two-edit combinations), each posted as a different seller - 1000 duplicate postings, 2974 easy negatives (random cross-product), 2000 hard negatives (most visually similar other products, 16 same-model source pairs)_
 
 ## Before/after: duplicate-detection recall (overall)
 
@@ -35,14 +35,14 @@ _Generated: 2026-10-02 07:26:34 - 100 real product images x 10 evasion variants 
 | 0.000 | 0.000 | inf |
 | 0.007 | 0.551 | 0.875 |
 | 0.015 | 0.703 | 0.838 |
-| 0.025 | 0.781 | 0.801 |
+| 0.025 | 0.782 | 0.800 |
 | 0.041 | 0.843 | 0.759 |
-| 0.063 | 0.881 | 0.721 |
-| 0.101 | 0.913 | 0.672 |
-| 0.146 | 0.943 | 0.640 |
-| 0.216 | 0.965 | 0.598 |
-| 0.306 | 0.985 | 0.545 |
-| 0.495 | 0.999 | 0.446 |
+| 0.064 | 0.881 | 0.719 |
+| 0.101 | 0.914 | 0.672 |
+| 0.146 | 0.944 | 0.640 |
+| 0.216 | 0.967 | 0.598 |
+| 0.311 | 0.986 | 0.542 |
+| 0.506 | 0.999 | 0.439 |
 | 1.000 | 1.000 | 0.057 |
 
 ### PR curve (embedding, decimated)
@@ -77,6 +77,6 @@ _Generated: 2026-10-02 07:26:34 - 100 real product images x 10 evasion variants 
 | rotate_color | 95% | 58% | 0% | 0% | 95% | 100 |
 | watermark_crop | 13% | 1% | 0% | 0% | 13% | 100 |
 
-CLIP inference latency (real): p50 315.14ms / p95 513.61ms
+CLIP inference latency (real): p50 1064.81ms / p95 1396.02ms
 
 _Reading: the embedding-primary combined rule (OR logic, ROC-tuned threshold) recovers the recall lost by the old fixed 0.88 threshold on harder edits while keeping the FPR on hard negatives at the target level; pHash remains only a fast path for exact/near-exact copies. Hard-negative FPR is reported separately from easy negatives._

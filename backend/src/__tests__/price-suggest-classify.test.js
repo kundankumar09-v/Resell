@@ -81,7 +81,7 @@ describe('Price Suggestion & Image Classification', () => {
 
       const res = await request(app)
         .get('/api/products/suggest-price')
-        .query({ category: category._id, condition: 'good' })
+        .query({ category: category._id.toString(), condition: 'good' })
         .expect(200);
 
       expect(res.body.success).toBe(true);
@@ -97,7 +97,7 @@ describe('Price Suggestion & Image Classification', () => {
     it('returns insufficient data when no comparables and no original price', async () => {
       const res = await request(app)
         .get('/api/products/suggest-price')
-        .query({ category: category._id, condition: 'good' })
+        .query({ category: category._id.toString(), condition: 'good' })
         .expect(200);
 
       expect(res.body.success).toBe(true);
@@ -124,12 +124,12 @@ describe('Price Suggestion & Image Classification', () => {
 
       const likeNew = await request(app)
         .get('/api/products/suggest-price')
-        .query({ category: category._id, condition: 'like-new', originalPrice: 300 })
+        .query({ category: category._id.toString(), condition: 'like-new', originalPrice: 300 })
         .expect(200);
 
       const fair = await request(app)
         .get('/api/products/suggest-price')
-        .query({ category: category._id, condition: 'fair', originalPrice: 300 })
+        .query({ category: category._id.toString(), condition: 'fair', originalPrice: 300 })
         .expect(200);
 
       expect(likeNew.body.suggestedPrice).toBeGreaterThan(fair.body.suggestedPrice);
@@ -140,7 +140,7 @@ describe('Price Suggestion & Image Classification', () => {
     it('uses depreciation model when originalPrice is provided', async () => {
       const res = await request(app)
         .get('/api/products/suggest-price')
-        .query({ category: category._id, condition: 'good', originalPrice: 1000, yearsUsed: 1 })
+        .query({ category: category._id.toString(), condition: 'good', originalPrice: 1000, yearsUsed: 1 })
         .expect(200);
 
       expect(res.body.suggestedPrice).toBeGreaterThan(0);

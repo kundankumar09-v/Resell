@@ -96,7 +96,12 @@ describe('Fraud Detection', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.product.aiAnalysis.riskAssessment).toBeDefined();
       expect(res.body.product.aiAnalysis.riskAssessment.riskScore).toBeGreaterThanOrEqual(35);
-      expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'possible_duplicate_image'
+      );
+      const persisted = await Product.findById(res.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('Duplicate image detected')
       );
     });
@@ -122,7 +127,12 @@ describe('Fraud Detection', () => {
 
       expect(res.body.product.aiAnalysis.riskAssessment).toBeDefined();
       expect(res.body.product.aiAnalysis.riskAssessment.riskScore).toBeGreaterThanOrEqual(25);
-      expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'pricing_anomaly'
+      );
+      const persisted = await Product.findById(res.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('suspiciously low')
       );
     });
@@ -145,7 +155,12 @@ describe('Fraud Detection', () => {
         .expect(201);
 
       expect(res.body.product.aiAnalysis.riskAssessment).toBeDefined();
-      expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'pricing_anomaly'
+      );
+      const persisted = await Product.findById(res.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('above original price')
       );
     });
@@ -182,7 +197,12 @@ describe('Fraud Detection', () => {
 
       expect(res.body.product.aiAnalysis.riskAssessment).toBeDefined();
       expect(res.body.product.aiAnalysis.riskAssessment.riskScore).toBeGreaterThanOrEqual(15);
-      expect(res.body.product.aiAnalysis.riskAssessment.factors).toContainEqual(
+      expect(res.body.product.aiAnalysis.riskAssessment.factors).toEqual([]);
+      expect(res.body.product.aiAnalysis.riskAssessment.riskFactorCategories).toContain(
+        'account_risk'
+      );
+      const persisted = await Product.findById(res.body.product._id);
+      expect(persisted.aiAnalysis.riskAssessment.factors).toContainEqual(
         expect.stringContaining('High-value listing from new account')
       );
     });

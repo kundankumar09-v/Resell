@@ -1,10 +1,41 @@
 const { Worker } = require('bullmq');
 const queues = require('../queues');
+const connectDB = require('../config/db');
 const Product = require('../models/Product');
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
 const { sweepStalePrices } = require('../services/priceSweep');
+const { estimatePrice, blendWithMl } = require('../services/mlClient');
 
 const SWEEP_NAME = 'price-refinement-sweep';
+
+// Register this worker's job handler with the queues module so the same
+// handler runs under both BullMQ (Redis) and the Redis-free in-process
+// fallback when Redis is unavailable.
+queues.registerHandler('price-analysis', handlePriceJob);
+
+// --- Extracted job handler (shared by BullMQ worker and in-process fallback) ---
+async function handlePriceJob(job) {
+  // Dispatch based on job name
+  if (job.name === SWEEP_NAME) {
+    console.log('[PriceWorker] Running price-refinement-sweep');
+    const result = await sweepStalePrices({
+      enqueue: async (productId) => {
+        await queues.priceAnalysisQueue.add('refine-price', { productId }, { delay: 1000 });
+      },
+    });
+    console.log(`[PriceWorker] Sweep result: ${JSON.stringify(result)}`);
+    return result;
+  }
+
+  // Default: single-product price refinement
+  const { productId } = job.data;
+  console.log(`[PriceWorker] Re-analyzing price for product ${productId}`);
+
+  await refinePrice(productId);
+
+  console.log(`[PriceWorker] Completed price analysis for product ${productId}`);
+  return { success: true, productId };
+}
 
 async function refinePrice(productId) {
   const product = await Product.findById(productId).populate('category');
@@ -38,59 +69,77 @@ async function refinePrice(productId) {
     comparableListings: comparables,
   });
 
+  // ML-Primary price blend: fetch ML quantile estimate and blend with local heuristic
+  let finalPriceRec = priceRec;
+  try {
+    const mlPrice = await estimatePrice({
+      listing: {
+        category: product.category?.name,
+        brand: product.brand,
+        model: product.model,
+        originalPrice: product.originalPrice,
+        yearsUsed: product.yearsUsed,
+        condition: product.condition,
+      },
+      embedding: product.embedding,
+      imageUrl: product.images?.[0]?.url,
+      comparables: comparables.map((c) => ({
+        price: c.price,
+        originalPrice: c.originalPrice,
+        condition: c.condition,
+        category: c.category?.toString(),
+        brand: c.brand,
+        model: c.model,
+      })),
+    });
+
+    if (mlPrice) {
+      finalPriceRec = blendWithMl(priceRec, mlPrice);
+    }
+  } catch (err) {
+    console.warn(`[PriceWorker] ML price blend failed for ${productId}, using local heuristic: ${err.message}`);
+  }
+
   await Product.findByIdAndUpdate(productId, {
     'aiAnalysis.priceRecommendation': {
-      recommendedPrice: priceRec.recommendedPrice,
-      minPrice: priceRec.minPrice,
-      maxPrice: priceRec.maxPrice,
-      confidence: priceRec.confidence,
-      explanation: priceRec.explanation,
-      factors: priceRec.factors,
-      breakdown: priceRec.breakdown,
-      source: priceRec.source,
+      recommendedPrice: finalPriceRec.recommendedPrice,
+      minPrice: finalPriceRec.minPrice,
+      maxPrice: finalPriceRec.maxPrice,
+      confidence: finalPriceRec.confidence,
+      explanation: finalPriceRec.explanation,
+      factors: finalPriceRec.factors,
+      breakdown: finalPriceRec.breakdown,
+      source: finalPriceRec.source,
       generatedAt: product.aiAnalysis?.priceRecommendation?.generatedAt || new Date(),
       refinedAt: new Date(),
+      // Keep the sweep counter — this assignment replaces the whole object.
+      refinementAttempts: product.aiAnalysis?.priceRecommendation?.refinementAttempts || 0,
     },
   });
 }
 
-(async () => {
+if (require.main === module) {
+  (async () => {
   // The queue module resolves its shared Redis connection asynchronously —
-  // wait for it before constructing the BullMQ Worker. Exit non-zero when
-  // Redis is unavailable so the container restart policy retries.
+  // wait for it before constructing the BullMQ Worker. When Redis is
+  // unavailable, don't exit: the in-process queue in queues/index.js will
+  // process jobs using handlePriceJob (registered above).
   try {
     await queues.whenConnected;
+    await connectDB();
   } catch (err) {
-    console.error('[PriceWorker] Redis unavailable, exiting:', err.message);
-    process.exit(1);
+    console.error(
+      '[PriceWorker] Redis or MongoDB unavailable — in-process queue will handle jobs instead:',
+      err.message
+    );
+    return;
   }
 
-  const { connection, priceAnalysisQueue } = queues;
+  const { connection } = queues;
 
   const priceAnalysisWorker = new Worker(
     'price-analysis',
-    async (job) => {
-      // Dispatch based on job name
-      if (job.name === SWEEP_NAME) {
-        console.log('[PriceWorker] Running price-refinement-sweep');
-        const result = await sweepStalePrices({
-          enqueue: async (productId) => {
-            await priceAnalysisQueue.add('refine-price', { productId }, { delay: 1000 });
-          },
-        });
-        console.log(`[PriceWorker] Sweep result: ${JSON.stringify(result)}`);
-        return result;
-      }
-
-      // Default: single-product price refinement
-      const { productId } = job.data;
-      console.log(`[PriceWorker] Re-analyzing price for product ${productId}`);
-
-      await refinePrice(productId);
-
-      console.log(`[PriceWorker] Completed price analysis for product ${productId}`);
-      return { success: true, productId };
-    },
+    handlePriceJob,
     { connection, concurrency: 2 }
   );
 
@@ -114,3 +163,4 @@ async function refinePrice(productId) {
     process.exit(0);
   });
 })();
+}

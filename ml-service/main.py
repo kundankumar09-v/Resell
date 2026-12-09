@@ -19,13 +19,21 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
 
+# Load .env configuration before any other imports that might read env vars
+from dotenv import load_dotenv
+load_dotenv()
+
 from models.clip_model import (
     initialize_clip,
     is_model_loaded,
     extract_image_embedding,
     extract_text_embedding,
-    compute_image_text_similarity
+    compute_image_text_similarity,
+    _device
 )
+
+# Global start time for uptime tracking
+_ML_START_TIME = time.time()
 from services.fraud_detector import evaluate_fraud_risk
 from services.price_estimator import estimate_price_knn
 
@@ -111,45 +119,56 @@ def validate_url(url: str) -> tuple[bool, str]:
     if hostname in BLOCKED_HOSTS:
         return False, f"Access to '{hostname}' is blocked"
 
-    # Resolve and check IP ranges
-    if is_ip_blocked(hostname):
+    # A deployment may explicitly trust a small set of internal image hosts
+    # (for example the local Compose backend serving seeded/uploaded images).
+    # Keep this opt-in and hostname-exact; arbitrary private URLs remain blocked.
+    trusted_hosts = {
+        value.strip().lower()
+        for value in os.getenv("ML_TRUSTED_IMAGE_HOSTS", "").split(",")
+        if value.strip()
+    }
+    if hostname not in trusted_hosts and is_ip_blocked(hostname):
         return False, f"Host '{hostname}' resolves to a blocked IP range"
 
     return True, ""
 
 def fetch_image_safe(url: str, timeout: float = DOWNLOAD_TIMEOUT, max_size: int = MAX_RESPONSE_SIZE) -> bytes:
-    """Safely fetch image with SSRF protection."""
+    """Safely fetch image with SSRF protection, including redirect targets."""
     import requests
-    
+    from urllib.parse import urljoin
+
     is_valid, error = validate_url(url)
     if not is_valid:
         raise HTTPException(status_code=400, detail=f"URL validation failed: {error}")
 
     try:
-        # Stream response to enforce size limit
-        response = requests.get(
-            url,
-            timeout=timeout,
-            stream=True,
-            headers={"User-Agent": "ReSell-ML/1.0"},
-            allow_redirects=True
-        )
-        response.raise_for_status()
+        # Validate EVERY hop before following it. requests' allow_redirects=True
+        # fetched blocked redirect targets before the old post-hoc check.
+        current = url
+        for _ in range(6):
+            is_valid, error = validate_url(current)
+            if not is_valid:
+                raise HTTPException(status_code=400, detail=f"Redirect to blocked URL: {error}")
+            response = requests.get(
+                current,
+                timeout=timeout,
+                stream=True,
+                headers={"User-Agent": "ReSell-ML/1.0"},
+                allow_redirects=False,
+            )
+            if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("Location"):
+                current = urljoin(current, response.headers["Location"])
+                response.close()
+                continue
+            response.raise_for_status()
 
-        # Validate redirect chain
-        for resp in response.history + [response]:
-            redirect_valid, redirect_error = validate_url(resp.url)
-            if not redirect_valid:
-                raise HTTPException(status_code=400, detail=f"Redirect to blocked URL: {redirect_error}")
-
-        # Read with size limit
-        content = b""
-        for chunk in response.iter_content(chunk_size=8192):
-            content += chunk
-            if len(content) > max_size:
-                raise HTTPException(status_code=413, detail=f"Response exceeds {max_size} bytes limit")
-        
-        return content
+            content = b""
+            for chunk in response.iter_content(chunk_size=8192):
+                content += chunk
+                if len(content) > max_size:
+                    raise HTTPException(status_code=413, detail=f"Response exceeds {max_size} bytes limit")
+            return content
+        raise HTTPException(status_code=400, detail="Too many redirects")
 
     except requests.exceptions.Timeout:
         raise HTTPException(status_code=408, detail="Download timeout")
@@ -199,6 +218,14 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
     
     if ML_AUTH_REQUIRED:
+        # Fail loudly on a misconfigured deployment instead of returning a
+        # misleading 401 for every request (including correctly configured
+        # callers) when the key was never provisioned.
+        if not ML_SERVICE_API_KEY:
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "Service authentication misconfigured: ML_SERVICE_API_KEY is empty"}
+            )
         token = request.headers.get("X-Service-Token")
         if not token or not hmac.compare_digest(token, ML_SERVICE_API_KEY):
             return JSONResponse(
@@ -248,6 +275,12 @@ class PriceEstimateRequest(BaseModel):
     comparables: Optional[List[Dict[str, Any]]] = Field(default=[], description="Historical sold/active listings in category")
     kNeighbors: Optional[int] = 5
 
+class ANNAddRequest(BaseModel):
+    id: str
+    embedding: List[float]
+    category: Optional[str] = "_global"
+    sellerId: Optional[str] = None
+
 
 # ── Lifespan Startup ───────────────────────────────────────────────
 
@@ -257,16 +290,14 @@ def startup_event():
     pretrained = os.environ.get("CLIP_PRETRAINED", "laion2b_s34b_b79k")
     logger.info("Initializing ML Service & loading CLIP model...")
     initialize_clip(model_name=model_name, pretrained=pretrained)
+    if ann_index.load():
+        logger.info("Persistent HNSW ANN index restored from disk")
     if pipeline_config.ML_PIPELINE_V2:
         logger.info("ML_PIPELINE_V2 feature flag ENABLED - serving calibrated "
                     "LightGBM fraud + quantile price pipeline")
-        if ann_index.load():
-            logger.info("Persistent HNSW ANN index restored from disk")
     elif pipeline_config.ML_PIPELINE_SHADOW:
         logger.info("ML_PIPELINE_V2=shadow - running BOTH pipelines per request: "
                     "legacy results are SERVED, both outputs are logged for comparison")
-        if ann_index.load():
-            logger.info("Persistent HNSW ANN index restored from disk")
     else:
         logger.info("ML_PIPELINE_V2 disabled - serving legacy rule/heuristic pipeline")
 
@@ -289,17 +320,28 @@ def health_check():
 
 @app.get("/pipeline-stats")
 def pipeline_stats():
-    """Runtime stats for the v2 pipeline (ANN index, embedding cache, drift)."""
+    """Runtime stats for the v2 pipeline (ANN index, embedding cache, drift, ML latency)."""
+    import time
+    start_time = time.time()
+    
     stats = {
         "pipelineVersion": ("v2" if pipeline_config.ML_PIPELINE_V2
                             else "shadow" if pipeline_config.ML_PIPELINE_SHADOW else "legacy"),
         "embeddingCache": embed_cache_stats(),
         "annIndex": ann_index.stats(),
+        "mlService": {
+            "uptime_seconds": time.time() - _ML_START_TIME,
+            "model_loaded": is_model_loaded(),
+            "device": _device,
+        },
     }
     try:
         stats["drift"] = drift_report()
     except Exception as e:
         stats["drift"] = {"error": str(e)}
+    
+    # Add processing time for the stats endpoint itself
+    stats["stats_generation_time_ms"] = round((time.time() - start_time) * 1000, 2)
     return stats
 
 
@@ -312,6 +354,15 @@ def feedback_endpoint(req: Dict[str, Any]):
         raise HTTPException(status_code=400, detail="recordId and outcome are required")
     updated = record_outcome(record_id, outcome)
     return {"success": updated, "recordId": record_id}
+
+@app.post("/ann/add")
+def ann_add_endpoint(req: ANNAddRequest):
+    """Add a live 512-D CLIP embedding to the durable category ANN index."""
+    if len(req.embedding) != 512:
+        raise HTTPException(status_code=422, detail="embedding must contain 512 values")
+    if not ann_index.add(req.model_dump()):
+        raise HTTPException(status_code=503, detail="ANN index is unavailable")
+    return {"success": True, "id": req.id, "stats": ann_index.stats()}
 
 
 # ── 1. Embedding Endpoint ──────────────────────────────────────────
@@ -514,6 +565,7 @@ def fraud_check_endpoint(req: FraudCheckRequest):
 # ── 3. Price Estimation Endpoint ───────────────────────────────────
 
 @app.post("/price-estimate")
+@app.post("/price/estimate")
 def price_estimate_endpoint(req: PriceEstimateRequest):
     """
     Estimate fair market price and uncertainty intervals (p25, median, p75)

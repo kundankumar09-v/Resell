@@ -17,10 +17,7 @@ export const productService = {
   similar: (id) => api.get(`/products/${id}/similar`),
   reviews: (id) => api.get(`/products/${id}/reviews`),
   suggestPrice: (params) => api.get('/products/suggest-price', { params }),
-  uploadImages: (formData) =>
-    api.post('/products/upload-images', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  uploadImages: (formData) => api.post('/products/upload-images', formData),
   create: (data) => api.post('/products', data),
   update: (id, data) => api.put(`/products/${id}`, data),
   delete: (id) => api.delete(`/products/${id}`),

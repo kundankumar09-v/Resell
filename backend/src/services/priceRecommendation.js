@@ -24,11 +24,19 @@
  */
 
 const CONDITION_FACTOR = {
-  new: 0.95,
-  'like-new': 0.82,
-  good: 0.65,
-  fair: 0.45,
-  poor: 0.25,
+  new: 1.0,
+  'like-new': 0.88,
+  good: 0.75,
+  fair: 0.58,
+  poor: 0.40,
+};
+
+const SMARTPHONE_CONDITION_FACTOR = {
+  new: 1.0,
+  'like-new': 0.85,
+  good: 0.70,
+  fair: 0.50,
+  poor: 0.30,
 };
 
 const ANNUAL_DEPRECIATION = {
@@ -45,6 +53,59 @@ const ANNUAL_DEPRECIATION = {
   Other: 0.15,
 };
 
+const BRAND_DEPRECIATION = {
+  apple: 0.15,
+  samsung: 0.20,
+  google: 0.22,
+  oneplus: 0.22,
+  xiaomi: 0.25,
+  motorola: 0.28,
+  dell: 0.16,
+  lenovo: 0.16,
+  hp: 0.17,
+  asus: 0.18,
+  microsoft: 0.16,
+  lg: 0.18,
+  msi: 0.20,
+  razer: 0.15,
+  acer: 0.20,
+  default_smartphone: 0.22,
+  default_laptop: 0.16,
+  default: 0.18,
+};
+
+const STORAGE_MULTIPLIERS_SMARTPHONE = {
+  '32gb': 0.85,
+  '64gb': 0.92,
+  '128gb': 1.0,
+  '256gb': 1.12,
+  '512gb': 1.25,
+  '1tb': 1.35,
+};
+
+const RAM_MULTIPLIERS_SMARTPHONE = {
+  '4gb': 0.95,
+  '6gb': 0.98,
+  '8gb': 1.0,
+  '12gb': 1.03,
+  '16gb': 1.05,
+};
+
+const STORAGE_MULTIPLIERS_LAPTOP = {
+  '128gb': 0.88,
+  '256gb': 0.94,
+  '512gb': 1.0,
+  '1tb': 1.10,
+  '2tb': 1.18,
+};
+
+const RAM_MULTIPLIERS_LAPTOP = {
+  '8gb': 0.95,
+  '16gb': 1.0,
+  '32gb': 1.05,
+  '64gb': 1.10,
+};
+
 const BRAND_PREMIUM = {
   apple: 1.1,
   samsung: 1.02,
@@ -55,7 +116,86 @@ const BRAND_PREMIUM = {
   nike: 1.05,
   adidas: 1.04,
   canon: 1.03,
-  // default 1.0
+};
+
+const SMARTPHONE_CATEGORIES = ['smartphone', 'mobile phone', 'mobile', 'cell phone', 'iphone', 'android'];
+const LAPTOP_CATEGORIES = ['laptop', 'notebook', 'macbook', 'ultrabook', 'chromebook', 'computer'];
+
+const getSmartphoneConditionFactor = (condition) => {
+  return SMARTPHONE_CONDITION_FACTOR[condition] ?? CONDITION_FACTOR[condition] ?? 0.70;
+};
+
+const isSmartphone = (category, title) => {
+  const cat = String(category || '').toLowerCase();
+  const titleStr = String(title || '').toLowerCase();
+  if (SMARTPHONE_CATEGORIES.some(s => cat.includes(s))) return true;
+  if (['iphone', 'galaxy', 'pixel'].some(s => titleStr.includes(s))) return true;
+  return false;
+};
+
+const isLaptop = (category, title) => {
+  const cat = String(category || '').toLowerCase();
+  const titleStr = String(title || '').toLowerCase();
+  if (LAPTOP_CATEGORIES.some(s => cat.includes(s))) return true;
+  if (['macbook', 'thinkpad', 'xps'].some(s => titleStr.includes(s))) return true;
+  return false;
+};
+
+const getBrandDepreciation = (category, brand) => {
+  const cat = String(category || '').toLowerCase();
+  const brandKey = String(brand || '').toLowerCase().trim();
+
+  if (['smartphone', 'mobile phone', 'mobile', 'cell phone'].some(s => cat.includes(s))) {
+    return BRAND_DEPRECIATION[brandKey] ?? BRAND_DEPRECIATION.default_smartphone;
+  }
+  if (LAPTOP_CATEGORIES.some(s => cat.includes(s))) {
+    return BRAND_DEPRECIATION[brandKey] ?? BRAND_DEPRECIATION.default_laptop;
+  }
+  return BRAND_DEPRECIATION[brandKey] ?? BRAND_DEPRECIATION.default;
+};
+
+const getConditionMultiplier = (category, condition) => {
+  const cond = String(condition || 'good').toLowerCase();
+  if (['smartphone', 'mobile phone', 'mobile', 'cell phone'].some(s => String(category || '').toLowerCase().includes(s))) {
+    return SMARTPHONE_CONDITION_FACTOR[cond] ?? CONDITION_FACTOR[cond] ?? 0.70;
+  }
+  return CONDITION_FACTOR[cond] ?? 0.75;
+};
+
+const getStorageMultiplierSmartphone = (combined) => {
+  for (const size of ['1tb', '512gb', '256gb', '128gb', '64gb', '32gb']) {
+    if (combined.includes(size)) {
+      return STORAGE_MULTIPLIERS_SMARTPHONE[size] ?? 1.0;
+    }
+  }
+  return 1.0;
+};
+
+const getRamMultiplierSmartphone = (combined) => {
+  const ramMatch = combined.match(/(\d+)\s*gb\s*ram/i);
+  if (ramMatch) {
+    const ram = ramMatch[1].toLowerCase() + 'gb';
+    return RAM_MULTIPLIERS_SMARTPHONE[ram] ?? 1.0;
+  }
+  return 1.0;
+};
+
+const getStorageMultiplierLaptop = (combined) => {
+  for (const size of ['2tb', '1tb', '512gb', '256gb', '128gb']) {
+    if (combined.includes(size)) {
+      return STORAGE_MULTIPLIERS_LAPTOP[size] ?? 1.0;
+    }
+  }
+  return 1.0;
+};
+
+const getRamMultiplierLaptop = (combined) => {
+  const ramMatch = combined.match(/(\d+)\s*gb\s*ram/i);
+  if (ramMatch) {
+    const ram = ramMatch[1].toLowerCase() + 'gb';
+    return RAM_MULTIPLIERS_LAPTOP[ram] ?? 1.0;
+  }
+  return 1.0;
 };
 
 const conditionMultiplier = (condition) => CONDITION_FACTOR[condition] ?? 0.6;
@@ -203,29 +343,75 @@ const calculateRecommendedPrice = async ({
   let sameConditionMedian = null;
 
   if (original > 0) {
-    // Depreciation-based estimate
-    depRate = depreciationForCategory(categoryName);
-    let depreciated = original * Math.pow(1 - depRate, years);
-    depreciatedPrice = depreciated;
+    const categoryNameStr = String(categoryName || '').toLowerCase();
+    const brandKey = String(brand || '').toLowerCase().trim();
+    const isPhone = SMARTPHONE_CATEGORIES.some((s) => categoryNameStr.includes(s));
+    const isLap = LAPTOP_CATEGORIES.some((s) => categoryNameStr.includes(s));
 
-    // Apply brand premium
+    if (isPhone) {
+      depRate = BRAND_DEPRECIATION[brandKey] ?? BRAND_DEPRECIATION.default_smartphone;
+    } else if (isLap) {
+      depRate = BRAND_DEPRECIATION[brandKey] ?? BRAND_DEPRECIATION.default_laptop;
+    } else {
+      depRate = depreciationForCategory(categoryName);
+    }
+
+    let depreciated = original * Math.pow(1 - depRate, years);
+    depreciated = Math.max(original * 0.15, depreciated);
     depreciated *= bm;
 
-    // Apply condition multiplier
+    cm = getConditionMultiplier(categoryName, condition);
     depreciated *= cm;
 
+    const specTextRaw = [
+      model || '',
+      ...specsArr.map((s) => `${s.key || ''} ${s.value || ''}`),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    if (isPhone) {
+      for (const size of ['1tb', '512gb', '256gb', '128gb', '64gb', '32gb']) {
+        if (specTextRaw.includes(size)) {
+          depreciated *= STORAGE_MULTIPLIERS_SMARTPHONE[size] ?? 1.0;
+          break;
+        }
+      }
+      const ramMatch = specTextRaw.match(/(\d+)\s*gb\s*ram/i);
+      if (ramMatch) {
+        const ram = `${ramMatch[1].toLowerCase()}gb`;
+        depreciated *= RAM_MULTIPLIERS_SMARTPHONE[ram] ?? 1.0;
+      }
+    } else if (isLap) {
+      for (const size of ['2tb', '1tb', '512gb', '256gb', '128gb']) {
+        if (specTextRaw.includes(size)) {
+          depreciated *= STORAGE_MULTIPLIERS_LAPTOP[size] ?? 1.0;
+          break;
+        }
+      }
+      const ramMatch = specTextRaw.match(/(\d+)\s*gb\s*ram/i);
+      if (ramMatch) {
+        const ram = `${ramMatch[1].toLowerCase()}gb`;
+        depreciated *= RAM_MULTIPLIERS_LAPTOP[ram] ?? 1.0;
+      }
+    }
+
+    depreciatedPrice = depreciated;
+
     factors.push(
-      `Started from original price (${original.toFixed(0)}) and applied ${(depRate * 100).toFixed(
-        0
-      )}% annual depreciation over ${years} year(s)`
+      `Started from original price (${original.toFixed(0)}) and applied ${(depRate * 100).toFixed(0)}% annual depreciation over ${years} year(s)`
     );
     factors.push(`Brand factor: ${bm.toFixed(2)}x for ${brand || 'unknown'}`);
     factors.push(`Condition factor: ${cm.toFixed(2)}x for "${condition}" condition`);
+    if (isPhone) {
+      factors.push(`Smartphone calibration: brand depreciation ${(depRate * 100).toFixed(0)}%/yr`);
+    } else if (isLap) {
+      factors.push(`Laptop calibration: brand depreciation ${(depRate * 100).toFixed(0)}%/yr`);
+    }
 
     recommendedPrice = depreciated;
     confidence += 0.2;
   } else if (basePrices.length > 0) {
-    // No original price; use median of comparables (with IQR outlier removal)
     const baseListings = sameConditionPrices.length > 0 ? sameConditionPrices : basePrices;
     const median = baseListings[Math.floor(baseListings.length / 2)];
     comparableMedian = median;
@@ -239,16 +425,14 @@ const calculateRecommendedPrice = async ({
     confidence += 0.1;
   }
 
-  // Adjust using CV condition score if available
   const cleanConditionScore = validScore(cvConditionScore);
   if (cleanConditionScore !== null) {
-    cvFactor = (cleanConditionScore / 100) * 0.4 + 0.6; // map 0..100 to 0.6..1.0
+    cvFactor = (cleanConditionScore / 100) * 0.4 + 0.6;
     recommendedPrice *= cvFactor;
     factors.push(`CV condition score ${cleanConditionScore}/100 adjusted price by factor ${cvFactor.toFixed(2)}x`);
     confidence += 0.1;
   }
 
-  // Damage penalty
   if (cleanDamageScore !== null && cleanDamageScore > 0) {
     damageFactor = Math.max(0.7, 1 - cleanDamageScore / 250);
     recommendedPrice *= damageFactor;
@@ -256,7 +440,6 @@ const calculateRecommendedPrice = async ({
     confidence += 0.05;
   }
 
-  // Specification boost (premium specs add value)
   if (specsArr.length > 0 || model) {
     const specText = [
       model || '',
@@ -273,18 +456,16 @@ const calculateRecommendedPrice = async ({
     }
   }
 
-  // Comparable listings refinement
   if (sameConditionRawPrices.length >= 3 && sameConditionPrices.length > 0) {
-      const medianComparable = sameConditionPrices[Math.floor(sameConditionPrices.length / 2)];
-      sameConditionMedian = medianComparable;
-      // Weighted blend: 70% our calc, 30% market comparable
-      const blended = recommendedPrice * 0.7 + medianComparable * 0.3;
-      factors.push(
-        `Blended 70% heuristic estimate with 30% upper median of ${sameConditionPrices.length} same-condition comparables`
-      );
-      recommendedPrice = blended;
-      comparableMedian = medianComparable;
-      if (original > 0) confidence += 0.1;
+    const medianComparable = sameConditionPrices[Math.floor(sameConditionPrices.length / 2)];
+    sameConditionMedian = medianComparable;
+    const blended = recommendedPrice * 0.7 + medianComparable * 0.3;
+    factors.push(
+      `Blended 70% heuristic estimate with 30% upper median of ${sameConditionPrices.length} same-condition comparables`
+    );
+    recommendedPrice = blended;
+    comparableMedian = medianComparable;
+    if (original > 0) confidence += 0.1;
   }
 
   if (recommendedPrice <= 0) {
@@ -321,7 +502,6 @@ const calculateRecommendedPrice = async ({
     };
   }
 
-  // Build price range (±15%)
   const range = 0.15;
   const minPrice = Math.max(1, recommendedPrice * (1 - range));
   const maxPrice = recommendedPrice * (1 + range);

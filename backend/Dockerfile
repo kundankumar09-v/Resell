@@ -19,6 +19,8 @@ RUN npm ci --only=production
 
 # Copy source code
 COPY src ./src
+COPY scripts ./scripts
+COPY public ./public
 COPY .env.example .env.example
 
 # Create non-root user

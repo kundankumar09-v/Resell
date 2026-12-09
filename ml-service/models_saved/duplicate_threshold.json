@@ -3,7 +3,7 @@
   "fpr_target": 0.02,
   "fpr_negatives": "easy+hard adversarial pool",
   "old_fixed_threshold": 0.88,
-  "chosen_at": 1790906194.55328,
+  "chosen_at": 1794901862.12224,
   "n_sources": 100,
   "n_variants": 1000
 }
