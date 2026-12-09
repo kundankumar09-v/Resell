@@ -4,6 +4,9 @@ process.env.STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_
 
 const mongoose = require('mongoose');
 
+// Disable automatic index creation in tests to avoid hanging on partial indexes
+mongoose.set('autoIndex', false);
+
 beforeAll(async () => {
   await mongoose.connect(process.env.MONGODB_URI);
 });

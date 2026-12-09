@@ -18,7 +18,8 @@ const {
   requestPossession,
   suggestPrice,
 } = require('../controllers/productController');
-const { protect, optionalAuth } = require('../middleware/auth');
+const { handleRecoveryRequest } = require('../utils/analysisRecovery');
+const { protect, optionalAuth, authorize } = require('../middleware/auth');
 const upload = require('../middleware/upload');
 const { productCreateLimiter } = require('../middleware/rateLimiters');
 const { createAppeal } = require('../controllers/appealController');
@@ -66,5 +67,8 @@ router.post('/', protect, productCreateLimiter, createProductValidation, createP
 router.put('/:id', protect, updateProductValidation, updateProduct);
 router.delete('/:id', protect, deleteProduct);
 router.patch('/:id/sold', protect, markAsSold);
+
+// Analysis recovery (admin only)
+router.post('/admin/analysis/recovery', protect, authorize('admin'), handleRecoveryRequest);
 
 module.exports = router;
