@@ -69,7 +69,14 @@ class QuantilePriceModelV2:
         for name, path in paths.items():
             if not os.path.exists(path):
                 return False
-            loaded[name] = lgb.Booster(model_file=path)
+            if not _is_valid_lightgbm_text(path):
+                logger.warning(f"Price model file invalid for {name} ({path}): skipping")
+                return False
+            try:
+                loaded[name] = lgb.Booster(model_file=path)
+            except (lgb.basic.LightGBMError, OSError) as e:
+                logger.warning(f"Price model load failed for {name} ({path}): {e}")
+                return False
         self.models = loaded
         return True
 
@@ -230,6 +237,18 @@ _legacy_mod.extract_legacy_features = extract_legacy_features
 sys.modules["pipeline.price_v2_legacy_features"] = _legacy_mod
 
 
+def _is_valid_lightgbm_text(path: str) -> bool:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    if not head.startswith("tree"):
+        return False
+    required = ("version=", "Tree=0", "split_feature=", "num_leaves=")
+    return all(token in head for token in required)
+
+
 model_v2 = QuantilePriceModelV2(config.MODEL_DIR)
 
 
@@ -237,7 +256,7 @@ def _heuristic_estimate(meta: Dict[str, Any], comparables: List[Dict[str, Any]])
     cond = norm_text(meta.get("condition") or "good")
     cond_w = {"new": 1.0, "like-new": 0.88, "like new": 0.92, "good": 0.75, "fair": 0.58, "poor": 0.40}.get(cond, 0.75)
     orig = max(0.0, safe_float(meta.get("originalPrice") or meta.get("original_price") or 0))
-    years = max(0.0, safe_float(meta.get("yearsUsed") or meta.get("age_years") or 0))
+    years = max(0.0, safe_float(meta.get("yearsUsed") or meta.get("age_years") or meta.get("age") or 0))
     if orig > 0:
         dep = max(0.15, 1.0 - years * 0.18)
         base = orig * cond_w * dep
