@@ -14,6 +14,7 @@ export const productService = {
   get: (id) => api.get(`/products/${id}`),
   my: () => api.get('/products/mine'),
   brands: () => api.get('/products/brands'),
+  categoryCounts: () => api.get('/products/category-counts'),
   similar: (id) => api.get(`/products/${id}/similar`),
   reviews: (id) => api.get(`/products/${id}/reviews`),
   suggestPrice: (params) => api.get('/products/suggest-price', { params }),

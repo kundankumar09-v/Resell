@@ -154,6 +154,39 @@ const getProducts = async (req, res, next) => {
   }
 };
 
+const getCategoryCounts = async (req, res, next) => {
+  try {
+    // Public (optionalAuth) endpoint: logged-out viewers see the same
+    // active-listing counts as logged-in viewers. Only 'active' listings
+    // are counted — sold/pending/removed/flagged listings are excluded.
+    const counts = await Product.aggregate([
+      { $match: { status: 'active' } },
+      { $group: { _id: '$category', count: { $sum: 1 } } },
+      {
+        $lookup: {
+          from: 'categories',
+          localField: '_id',
+          foreignField: '_id',
+          as: 'category',
+        },
+      },
+      { $unwind: '$category' },
+      {
+        $project: {
+          _id: 1,
+          name: '$category.name',
+          slug: '$category.slug',
+          count: 1,
+        },
+      },
+      { $sort: { count: -1 } },
+    ]);
+    res.json({ success: true, counts });
+  } catch (err) {
+    next(err);
+  }
+};
+
 const getProduct = async (req, res, next) => {
   try {
     const product = await Product.findById(req.params.id)
@@ -1656,6 +1689,7 @@ module.exports = {
   markAsSold,
   getMyProducts,
   getBrands,
+  getCategoryCounts,
   getSimilarProducts,
   getProductReviews,
   getProductIdentityStatus,

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { renderWithProviders } from '../test-utils';
+import { productService, categoryService } from '../../services/services';
 import Home from '../../pages/Home';
 import Marketplace from '../../pages/Marketplace';
 import Chat from '../../pages/Chat';
@@ -9,15 +10,16 @@ import { imageGuidanceFor, MIN_IMAGES, MAX_IMAGES, RECOMMENDED_IMAGES } from '..
 
 // Mock API calls globally
 vi.mock('../../services/services', () => ({
+  categoryService: {
+    list: vi.fn().mockResolvedValue({ data: { categories: [] } }),
+    stats: vi.fn().mockResolvedValue({ data: { stats: [] } }),
+  },
   productService: {
     list: vi.fn().mockResolvedValue({ data: { items: [], pagination: { page: 1, pages: 1, total: 0 } } }),
     get: vi.fn().mockResolvedValue({ data: { product: { _id: '1', title: 'Test', price: 100, images: [], seller: { _id: '1', name: 'Seller' }, category: { name: 'Cat' } } } }),
     similar: vi.fn().mockResolvedValue({ data: { items: [] } }),
     brands: vi.fn().mockResolvedValue({ data: { brands: [] } }),
-  },
-  categoryService: {
-    list: vi.fn().mockResolvedValue({ data: { categories: [] } }),
-    stats: vi.fn().mockResolvedValue({ data: { stats: [] } }),
+    categoryCounts: vi.fn().mockResolvedValue({ data: { counts: [] } }),
   },
   favoriteService: {
     check: vi.fn().mockResolvedValue({ data: { favorited: false } }),
@@ -76,6 +78,15 @@ describe('Smoke Tests — Pages render without crashing', () => {
   it('Marketplace page renders', async () => {
     renderWithProviders(<Marketplace />);
     expect(document.body).toBeTruthy();
+  });
+
+  it('Marketplace renders category counts returned by category-counts', async () => {
+    renderWithProviders(<Marketplace />);
+    // The mocked services return empty categories/counts, so no count text
+    // should crash the render — just verify the page mounts.
+    expect(document.body).toBeTruthy();
+    expect(productService.categoryCounts).toHaveBeenCalled();
+    expect(categoryService.stats).not.toHaveBeenCalled();
   });
 
   it('Chat page renders', async () => {

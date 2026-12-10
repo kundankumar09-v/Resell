@@ -599,4 +599,103 @@ describe('Product Routes', () => {
       expect(res.body.items).toBeDefined();
     });
   });
+
+  describe('GET /api/products/category-counts', () => {
+    beforeEach(async () => {
+      const catA = await Category.create({
+        name: 'Category A',
+        slug: 'category-a',
+        icon: 'package',
+      });
+      const catB = await Category.create({
+        name: 'Category B',
+        slug: 'category-b',
+        icon: 'phone',
+      });
+
+      await Product.create({
+        title: 'Active Product A1',
+        description: 'desc',
+        price: 100,
+        category: catA._id,
+        images: [{ url: 'https://example.com/a1.jpg', publicId: 'a1' }],
+        seller: sellerId,
+        status: 'active',
+      });
+      await Product.create({
+        title: 'Active Product A2',
+        description: 'desc',
+        price: 100,
+        category: catA._id,
+        images: [{ url: 'https://example.com/a2.jpg', publicId: 'a2' }],
+        seller: sellerId,
+        status: 'active',
+      });
+      await Product.create({
+        title: 'Active Product B1',
+        description: 'desc',
+        price: 100,
+        category: catB._id,
+        images: [{ url: 'https://example.com/b1.jpg', publicId: 'b1' }],
+        seller: sellerId,
+        status: 'active',
+      });
+      // Non-active products must not be counted
+      await Product.create({
+        title: 'Sold Product A3',
+        description: 'desc',
+        price: 100,
+        category: catA._id,
+        images: [{ url: 'https://example.com/a3.jpg', publicId: 'a3' }],
+        seller: sellerId,
+        status: 'sold',
+      });
+    });
+
+    it('returns active product counts grouped by category (200)', async () => {
+      const res = await request(app)
+        .get('/api/products/category-counts')
+        .expect(200);
+
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.counts)).toBe(true);
+      const byName = Object.fromEntries(
+        res.body.counts.map((c) => [c.name, c.count])
+      );
+      expect(byName['Category A']).toBe(2);
+      expect(byName['Category B']).toBe(1);
+    });
+
+    it('works without authentication (public endpoint)', async () => {
+      const res = await request(app)
+        .get('/api/products/category-counts')
+        .expect(200);
+
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.counts)).toBe(true);
+    });
+
+    it('includes _id, name, slug and count for each entry', async () => {
+      const res = await request(app)
+        .get('/api/products/category-counts')
+        .expect(200);
+
+      const entry = res.body.counts.find((c) => c.name === 'Category A');
+      expect(entry).toBeDefined();
+      expect(entry._id).toBeDefined();
+      expect(entry.name).toBe('Category A');
+      expect(entry.slug).toBe('category-a');
+      expect(typeof entry.count).toBe('number');
+    });
+
+    it('returns empty array when no active products exist', async () => {
+      await Product.deleteMany({});
+      const res = await request(app)
+        .get('/api/products/category-counts')
+        .expect(200);
+
+      expect(res.body.success).toBe(true);
+      expect(res.body.counts).toEqual([]);
+    });
+  });
 });

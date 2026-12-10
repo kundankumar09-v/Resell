@@ -17,6 +17,7 @@ const {
   submitPossessionVerification,
   requestPossession,
   suggestPrice,
+  getCategoryCounts,
 } = require('../controllers/productController');
 const { handleRecoveryRequest } = require('../utils/analysisRecovery');
 const { protect, optionalAuth, authorize } = require('../middleware/auth');
@@ -35,6 +36,7 @@ router.get('/', optionalAuth, productQueryValidation, getProducts);
 router.get('/suggest-price', optionalAuth, suggestPrice);
 router.get('/brands', getBrands);
 router.get('/mine', protect, getMyProducts);
+router.get('/category-counts', optionalAuth, getCategoryCounts);
 router.get('/:id', optionalAuth, getProduct);
 router.get('/:id/similar', optionalAuth, getSimilarProducts);
 router.get('/:id/reviews', optionalAuth, getProductReviews);

@@ -89,17 +89,29 @@ export default function Marketplace() {
 
   useEffect(() => {
     categoryService.list().then((r) => setCategories(r.data.categories)).catch(() => {});
-    categoryService.stats().then((r) => setCategoryStats(r.data.stats || [])).catch(() => {});
+    productService.categoryCounts().then((r) => setCategoryStats(r.data.counts || [])).catch(() => {});
     productService.brands().then((r) => setBrands(r.data.brands)).catch(() => {});
   }, []);
 
-  // Merge categories with stats counts
+  // Merge categories with stats counts. Match case-insensitively by category
+  // _id, name and slug so counts resolve regardless of which key the backend
+  // returns (and regardless of letter casing).
   const categoriesWithCounts = useMemo(() => {
     const countMap = {};
     for (const s of categoryStats) {
-      countMap[s._id] = s.count;
+      const id = String(s._id);
+      if (id) countMap[id] = s.count;
+      if (s.name) countMap[s.name.toLowerCase()] = s.count;
+      if (s.slug) countMap[s.slug.toLowerCase()] = s.count;
     }
-    return categories.map((c) => ({ ...c, count: countMap[c._id] || 0 }));
+    return categories.map((c) => {
+      const count =
+        countMap[String(c._id)] ||
+        countMap[c.name?.toLowerCase()] ||
+        countMap[c.slug?.toLowerCase()] ||
+        0;
+      return { ...c, count };
+    });
   }, [categories, categoryStats]);
 
   const scrollPills = (dir) => {
