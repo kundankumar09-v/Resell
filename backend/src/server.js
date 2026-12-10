@@ -164,11 +164,13 @@ const orderRoutes = require('./routes/orderRoutes');
 const { startScheduler: startExchangeScheduler } = require('./services/exchangeRates');
 const { registerSweepJob, registerRecoveryJob } = require('./queues');
 const duplicateRoutes = require('./routes/duplicateRoutes');
+const geocodeRoutes = require('./routes/geocodeRoutes');
 const pricingRoutes = require('./routes/pricingRoutes');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/duplicates', duplicateRoutes);
+app.use('/api/geocode', geocodeRoutes);
 app.use('/api/pricing', pricingRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/favorites', favoriteRoutes);

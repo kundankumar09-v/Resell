@@ -1,5 +1,4 @@
-const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/reverse';
-const NOMINATIM_EMAIL = 'contact@resell.app';
+import api from '../services/api';
 
 const getCurrentPosition = () =>
   new Promise((resolve, reject) => {
@@ -14,22 +13,21 @@ const getCurrentPosition = () =>
     });
   });
 
+/**
+ * Reverse-geocode a latitude/longitude pair through the backend's
+ * /api/geocode/reverse endpoint. The backend forwards the request to
+ * Nominatim with a valid User-Agent header (required by Nominatim's usage
+ * policy) and caches results in memory, so the browser never calls
+ * nominatim.openstreetmap.org directly.
+ */
 const reverseGeocode = async (latitude, longitude) => {
-  const params = new URLSearchParams({
-    lat: String(latitude),
-    lon: String(longitude),
-    format: 'json',
-    addressdetails: '1',
-    zoom: '10',
-    'accept-language': 'en',
-    email: NOMINATIM_EMAIL,
+  const res = await api.get('/geocode/reverse', {
+    params: { lat: String(latitude), lon: String(longitude) },
   });
-  const res = await fetch(`${NOMINATIM_URL}?${params.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw new Error(`Reverse geocoding failed (${res.status})`);
-  return res.json();
+  return res.data;
 };
+
+export { reverseGeocode };
 
 const formatCityCountry = (data) => {
   const a = data.address || {};

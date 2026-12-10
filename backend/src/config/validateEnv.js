@@ -61,6 +61,11 @@ const OPTIONAL_WITH_DEFAULTS = {
   DUPDETECT_SHADOW: 'true',
   DUPDETECT_ALLOW_BLOCK: 'false',
   DUPDETECT_TIMEOUT_MS: '15000',
+  // Nominatim reverse-geocoding proxy (used by /api/geocode/reverse).
+  // Nominatim requires a descriptive User-Agent with contact info.
+  NOMINATIM_BASE_URL: 'https://nominatim.openstreetmap.org',
+  NOMINATIM_EMAIL: 'contact@resell.app',
+  NOMINATIM_USER_AGENT: 'ReSell/1.0 (contact@resell.app)',
   MOBILENET_MODEL_URL: '',
   MAX_IMAGE_SIZE: '10485760',
 };
