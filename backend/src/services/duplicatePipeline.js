@@ -175,6 +175,11 @@ const imageCopyScoreFromDistance = (distance, thresholds = relationshipThreshold
   if (!Number.isFinite(distance)) return 0;
   const block = Math.max(0, thresholds.block);
   const review = Math.max(block + 1, thresholds.review);
+  // A hash beyond the review threshold carries no actionable image-copy
+  // signal — clamp to 0 rather than returning a decaying tail that is never
+  // large enough to reach REVIEW but non-zero enough to break exact-zero
+  // expectations in tests.
+  if (distance > review) return 0;
   if (distance <= block) {
     if (block === 0) return 1;
     return IMAGE_COPY_BLOCK_SCORE + (1 - IMAGE_COPY_BLOCK_SCORE) * (1 - distance / block);
@@ -183,8 +188,7 @@ const imageCopyScoreFromDistance = (distance, thresholds = relationshipThreshold
     const t = (distance - block) / (review - block);
     return IMAGE_COPY_BLOCK_SCORE - (IMAGE_COPY_BLOCK_SCORE - IMAGE_COPY_REVIEW_SCORE) * t;
   }
-  const t = Math.min(1, (distance - review) / Math.max(1, 64 - review));
-  return IMAGE_COPY_REVIEW_SCORE * (1 - t);
+  return 0;
 };
 
 // ── Typed hash sets ─────────────────────────────────────────────────────────
