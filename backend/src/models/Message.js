@@ -46,7 +46,7 @@ const messageSchema = new mongoose.Schema(
     // Signalling is deliberately never persisted. This is only the durable
     // call-history metadata needed to render the chat timeline.
     call: {
-      callId: { type: String, index: true },
+      callId: { type: String },
       outcome: {
         type: String,
         enum: ['outgoing', 'incoming', 'missed', 'rejected', 'cancelled', 'completed'],
