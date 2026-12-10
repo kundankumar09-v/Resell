@@ -23,6 +23,10 @@ backend/public/uploads/
 *.swo
 Thumbs.db
 
+# Local AI agent state directories — never commit
+.claude-flow/
+.swarm/
+
 # Throwaway command-output captures
 backend/*_out.txt
 backend/*_output.txt
