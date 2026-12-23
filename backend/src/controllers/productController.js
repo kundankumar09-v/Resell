@@ -21,6 +21,7 @@ const {
   hashIndexFromVariants,
   evaluateDuplicateGate,
 } = require('../services/duplicatePipeline');
+const sscdDuplicateService = require('../services/sscdDuplicateService');
 const computerVision = require('../services/computerVision');
 const SHARED_LIMITS = require('../constants');
 const { calculateRecommendedPrice } = require('../services/priceRecommendation');
@@ -194,7 +195,36 @@ const uploadImages = async (req, res, next) => {
       const hash = await perceptualHashFromBuffer(file.buffer);
       const mirrorHash = await mirrorPerceptualHashFromBuffer(file.buffer);
       const { rotationHashes, vflipHash } = await orientationHashesFromBuffer(file.buffer);
-      fileHashes.push({ file, hash, mirrorHash, rotationHashes, vflipHash });
+      fileHashes.push({ file, hash, mirrorHash, rotationHashes, vflipHash, sscdEmbedding: [] });
+    }
+
+    // Stage 4: opt-in SSCD ONNX copy-detection upload gate (SSCD_ENABLED=true).
+    // When enabled and the ONNX model is present, SSCD runs in-process via
+    // onnxruntime-node + exact in-memory cosine search. When disabled or
+    // unavailable, the legacy pHash+D4+LSH gate below handles the upload.
+    const sscdGate = await sscdDuplicateService.evaluateUploadGate(
+      req.files.map((f) => f.buffer)
+    );
+    if (sscdGate.available) {
+      sscdGate.results.forEach((r, idx) => {
+        if (fileHashes[idx] && r.embedding) {
+          fileHashes[idx].sscdEmbedding = r.embedding;
+        }
+      });
+      if (sscdGate.review.length > 0) {
+        console.warn(
+          `[duplicate/sscd] ${sscdGate.review.length} uploaded image(s) in the REVIEW band (not blocking): ` +
+            sscdGate.review.map((r) => `cos=${r.best.similarity.toFixed(3)}`).join(', ')
+        );
+      }
+      if (sscdGate.blocked) {
+        const pct = Math.round(sscdGate.blocked.best.similarity * 100);
+        throw new AppError(
+          `Duplicate image detected (${pct}% SSCD match to existing listing "${sscdGate.blocked.best.title}"). This image is already used in another listing.`,
+          409,
+          'DUPLICATE_IMAGE'
+        );
+      }
     }
 
     // Phase 2: graded duplicate decision (SCRUM-30).
@@ -249,6 +279,7 @@ const uploadImages = async (req, res, next) => {
         const mirrorHash = stored.mirrorHash;
         const rotationHashes = stored.rotationHashes || [];
         const vflipHash = stored.vflipHash || '';
+        const sscdEmbedding = stored.sscdEmbedding || [];
 
         // CV analysis
         const [condition, damage, classification] = await Promise.all([
@@ -269,6 +300,7 @@ const uploadImages = async (req, res, next) => {
           mirrorHash,
           rotationHashes,
           vflipHash,
+          sscdEmbedding,
           analysis: {
             conditionScore: condition.score,
             damageScore: damage.score,
@@ -330,6 +362,7 @@ const uploadImages = async (req, res, next) => {
                 mirrorHash: r.mirrorHash || null,
                 rotationHashes: r.rotationHashes || [],
                 vflipHash: r.vflipHash || null,
+                sscdEmbedding: Array.isArray(r.sscdEmbedding) ? r.sscdEmbedding : [],
               },
             },
             upsert: true,
@@ -509,7 +542,7 @@ const createProduct = async (req, res, next) => {
     const publicIds = images.map((img) => img?.publicId).filter(Boolean);
     const uploadRecords = publicIds.length
       ? await ImageUploadRecord.find({ user: req.user._id, publicId: { $in: publicIds } })
-          .select('publicId hash mirrorHash rotationHashes vflipHash')
+          .select('publicId hash mirrorHash rotationHashes vflipHash sscdEmbedding')
           .lean()
       : [];
     const recordByPublicId = new Map(uploadRecords.map((r) => [r.publicId, r]));
@@ -524,6 +557,7 @@ const createProduct = async (req, res, next) => {
           mirrorHash: record.mirrorHash || null,
           rotationHashes: record.rotationHashes || [],
           vflipHash: record.vflipHash || '',
+          sscdEmbedding: Array.isArray(record.sscdEmbedding) ? record.sscdEmbedding : [],
         };
       }
       if (img?.hash || img?.mirrorHash) hashesUnverified = true;
@@ -651,6 +685,9 @@ const createProduct = async (req, res, next) => {
         hashVariants: initialHashIndex.hashVariants,
         hashBuckets: initialHashIndex.hashBuckets,
         hashesUnverified,
+        sscdEmbeddings: resolvedImages
+          .map((i) => i?.sscdEmbedding)
+          .filter((e) => Array.isArray(e) && e.length === sscdDuplicateService.SSCD_EMBEDDING_DIM),
         priceRecommendation: {
           recommendedPrice: 0,
           minPrice: 0,
@@ -671,6 +708,13 @@ const createProduct = async (req, res, next) => {
         await ProductIdentity.deleteOne({ _id: identityResult.identity._id }).catch(() => {});
       }
       throw err;
+    }
+
+    if (product.aiAnalysis?.sscdEmbeddings?.length > 0) {
+      sscdDuplicateService.defaultIndex.upsert(product._id, product.aiAnalysis.sscdEmbeddings, {
+        title: product.title,
+        sellerId: product.seller,
+      });
     }
 
     // Queue background job for full AI analysis
@@ -1223,6 +1267,7 @@ const deleteProduct = async (req, res, next) => {
 
     product.status = 'removed';
     await product.save();
+    sscdDuplicateService.defaultIndex.remove(product._id);
 
     // DupDetect v2: tombstone the removed listing so a delete-and-repost of
     // the same photos/text is still caught (fail-open by design).

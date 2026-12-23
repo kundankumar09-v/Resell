@@ -1,0 +1,100 @@
+{
+  "evaluation_date": "2026-12-23T13:19:40Z",
+  "environment": {
+    "python": "3.13.5",
+    "torch": "2.14.1+cpu",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.32.0",
+    "os": "Windows 11 (10.0.26300)",
+    "processor": "Intel64 Family 6 Model 142 Stepping 12, GenuineIntel",
+    "intra_op_threads": 4
+  },
+  "torchscript_fp32": {
+    "file": "eval/models/sscd_disc_mixup.torchscript.pt",
+    "size_mb": 94.22,
+    "end_to_end_cpu_latency": {
+      "n": 30,
+      "mean_ms": 397.69,
+      "p50_ms": 341.14,
+      "p95_ms": 657.37,
+      "min_ms": 306.73,
+      "max_ms": 789.33
+    }
+  },
+  "onnx_fp32": {
+    "status": "verified",
+    "file": "eval/models/sscd_disc_mixup.onnx",
+    "opset": 14,
+    "size_mb": 93.61,
+    "parity_vs_torchscript_n30": {
+      "n": 30,
+      "min_cosine_sim": 0.99999988,
+      "mean_cosine_sim": 1,
+      "max_abs_diff": 0.000001162
+    },
+    "parity_vs_stage3_npz_base_n20": {
+      "n": 20,
+      "min_cosine_sim": 1,
+      "mean_cosine_sim": 1
+    },
+    "end_to_end_cpu_latency": {
+      "n": 30,
+      "mean_ms": 206.82,
+      "p50_ms": 195.33,
+      "p95_ms": 304.01,
+      "min_ms": 163.08,
+      "max_ms": 412.44
+    }
+  },
+  "onnx_int8": {
+    "status": "verified_rejected",
+    "onnx_int8_file": "eval/models/sscd_disc_mixup.int8.onnx",
+    "onnx_int8_size_mb": 23.62,
+    "compression_ratio_vs_fp32": 3.96,
+    "parity_vs_fp32_n30": {
+      "n": 30,
+      "min_cosine_sim": 0.809786,
+      "mean_cosine_sim": 0.943198,
+      "max_abs_diff": 0.08954
+    },
+    "end_to_end_cpu_latency": {
+      "n": 30,
+      "mean_ms": 2450.79,
+      "p50_ms": 2426.08,
+      "p95_ms": 2668.59,
+      "min_ms": 2299.17,
+      "max_ms": 2804.07
+    },
+    "speedup_vs_fp32_mean": 0.084,
+    "frozen_test_split_metrics": {
+      "status": "skipped_rejected_latency",
+      "reason": "Dynamic INT8 measured 2450.8 ms/img (11.8x slower than FP32 206.8 ms/img) with min_cos=0.809786 — rejected for deployment; use FP32 ONNX instead."
+    }
+  },
+  "node_onnxruntime_fp32": {
+    "runtime": "Node.js v24.14.0 + sharp + onnxruntime-node",
+    "model_file": "eval/models/sscd_disc_mixup.onnx",
+    "parity_vs_python_torchscript_base_n20": {
+      "n": 20,
+      "min_cosine_sim": 0.928379,
+      "mean_cosine_sim": 0.993245,
+      "divergence_note": "Outlier base_11_gaming_laptop.jpg (cos=0.928379) embeds an Adobe RGB (1998) ICC profile; sharp/libvips converts ICC to sRGB while PIL ignores it (all standard sRGB images match closely)."
+    },
+    "end_to_end_cpu_latency": {
+      "n": 20,
+      "mean_ms": 246.45,
+      "p50_ms": 245.34,
+      "p95_ms": 283.43,
+      "min_ms": 216.14,
+      "max_ms": 283.43
+    },
+    "in_memory_search_latency_280_items": {
+      "n": 20,
+      "mean_ms": 3.7,
+      "p50_ms": 3.72,
+      "p95_ms": 8.38,
+      "min_ms": 2.18,
+      "max_ms": 8.38
+    }
+  }
+}

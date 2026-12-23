@@ -226,6 +226,10 @@ const productSchema = new mongoose.Schema(
       // than a server-side upload record (legacy images) — the fraud engine
       // can weight unverified hashes accordingly.
       hashesUnverified: { type: Boolean, default: false },
+      // Stage 4: 512-dim L2-normalized SSCD ResNet-50 embeddings (one per
+      // listing image) used by the in-memory cosine duplicate index when
+      // SSCD_ENABLED=true. Legacy pHash/D4/LSH fields remain intact until Stage 5.
+      sscdEmbeddings: { type: [[Number]], default: [] },
       duplicateMatch: {
         productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null },
         similarity: { type: Number, default: 0 },

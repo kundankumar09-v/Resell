@@ -211,6 +211,14 @@ if (require.main === module) {
         if (process.env.NODE_ENV !== 'test') {
           const { loadModel } = require('./services/imageClassifier');
           loadModel().then(() => console.log('[Server] MobileNet warmed')).catch(() => {});
+          const sscdService = require('./services/sscdDuplicateService');
+          if (sscdService.isEnabled()) {
+            const Product = require('./models/Product');
+            sscdService.defaultIndex
+              .loadFromProducts(Product)
+              .then((s) => console.log(`[Server] SSCD index loaded (${s.listings} listings, ${s.embeddings} embeddings)`))
+              .catch((e) => console.warn('[Server] SSCD index warm-load failed:', e.message));
+          }
         }
         });
       };

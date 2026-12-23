@@ -30,6 +30,9 @@ const imageUploadRecordSchema = new mongoose.Schema(
     // persisted server-side so createProduct never trusts client echo for these.
     rotationHashes: { type: [String], default: [] },
     vflipHash: { type: String, default: null },
+    // Stage 4: optional 512-dim L2-normalized SSCD ResNet-50 embedding computed
+    // server-side at upload time (populated when SSCD_ENABLED=true).
+    sscdEmbedding: { type: [Number], default: [] },
   },
   { timestamps: true }
 );

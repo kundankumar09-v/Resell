@@ -774,6 +774,57 @@ def main():
         all_evaluated_reports.append(res_c)
         tuning_log["sscd_strategy_c"] = {"block_threshold": opt_c_blk, "review_threshold": opt_c_rev}
 
+    # Load Stage 4 verified ONNX metadata if present (no hardcoded numbers)
+    onnx_json_path = os.path.join(RESULTS_DIR, "onnx_verification.json")
+    if os.path.exists(onnx_json_path):
+        with open(onnx_json_path, "r", encoding="utf-8") as f:
+            onnx_meta = json.load(f)
+        fp32 = onnx_meta.get("onnx_fp32", {})
+        i8 = onnx_meta.get("onnx_int8", {})
+        p30 = fp32.get("parity_vs_torchscript_n30", {})
+        i8p = i8.get("parity_vs_fp32_n30", {})
+        onnx_verification_block = {
+            "status": fp32.get("status", "UNVERIFIED"),
+            "source": "eval/results/onnx_verification.json",
+            "evaluated_precision": "FP32 ONNX Runtime / FP32 TorchScript",
+            "onnx_fp32_file": fp32.get("file", "UNVERIFIED"),
+            "onnx_fp32_size_mb": fp32.get("size_mb", "UNVERIFIED"),
+            "torchscript_vs_onnx_min_cosine_sim": p30.get("min_cosine_sim", "UNVERIFIED"),
+            "torchscript_vs_onnx_mean_cosine_sim": p30.get("mean_cosine_sim", "UNVERIFIED"),
+            "onnx_max_abs_diff": p30.get("max_abs_diff", "UNVERIFIED"),
+            "onnx_fp32_end_to_end_cpu_latency": fp32.get("end_to_end_cpu_latency", "UNVERIFIED"),
+            "node_onnxruntime_fp32": onnx_meta.get("node_onnxruntime_fp32", "UNVERIFIED"),
+            "int8_quantization_properties": {
+                "status": i8.get("status", "UNVERIFIED"),
+                "onnx_int8_file": i8.get("onnx_int8_file", "UNVERIFIED"),
+                "onnx_int8_size_mb": i8.get("onnx_int8_size_mb", "UNVERIFIED"),
+                "compression_ratio": i8.get("compression_ratio_vs_fp32", "UNVERIFIED"),
+                "fp32_vs_int8_min_cosine_sim": i8p.get("min_cosine_sim", "UNVERIFIED"),
+                "fp32_vs_int8_mean_cosine_sim": i8p.get("mean_cosine_sim", "UNVERIFIED"),
+                "end_to_end_cpu_latency": i8.get("end_to_end_cpu_latency", "UNVERIFIED"),
+                "speedup_vs_fp32_mean": i8.get("speedup_vs_fp32_mean", "UNVERIFIED"),
+                "frozen_test_split_metrics": i8.get("frozen_test_split_metrics", "UNVERIFIED"),
+            },
+        }
+    else:
+        onnx_verification_block = {
+            "status": "UNVERIFIED",
+            "evaluated_precision": "FP32 TorchScript (eval/models/sscd_disc_mixup.torchscript.pt)",
+            "onnx_fp32_file": "UNVERIFIED (eval/results/onnx_verification.json not found)",
+            "onnx_fp32_size_mb": "UNVERIFIED",
+            "torchscript_vs_onnx_min_cosine_sim": "UNVERIFIED",
+            "torchscript_vs_onnx_mean_cosine_sim": "UNVERIFIED",
+            "onnx_max_abs_diff": "UNVERIFIED",
+            "int8_quantization_properties": {
+                "status": "UNVERIFIED",
+                "onnx_int8_size_mb": "UNVERIFIED",
+                "compression_ratio": "UNVERIFIED",
+                "fp32_vs_int8_min_cosine_sim": "UNVERIFIED",
+                "fp32_vs_int8_mean_cosine_sim": "UNVERIFIED",
+                "speedup_vs_fp32_mean": "UNVERIFIED",
+            },
+        }
+
     # Save JSON Results
     output_data = {
         "benchmark_metadata": {
@@ -790,22 +841,7 @@ def main():
                 "identical_and_mirror": "BLOCK <= 6; REVIEW 7 <= d <= 12; ALLOW > 12",
                 "rotation_variants": "BLOCK <= 8; REVIEW 9 <= d <= 14; ALLOW > 14 (r90, r180, r270, vflip)",
             },
-            "onnx_verification": {
-                "status": "UNVERIFIED",
-                "evaluated_precision": "FP32 TorchScript (eval/models/sscd_disc_mixup.torchscript.pt)",
-                "onnx_fp32_file": "UNVERIFIED (eval/models/sscd_disc_mixup.onnx not found; export and parity check deferred to Stage 4)",
-                "onnx_fp32_size_mb": "UNVERIFIED",
-                "torchscript_vs_onnx_cosine_sim": "UNVERIFIED",
-                "onnx_max_abs_diff": "UNVERIFIED",
-                "int8_quantization_properties": {
-                    "status": "UNVERIFIED",
-                    "onnx_int8_size_mb": "UNVERIFIED",
-                    "compression_ratio": "UNVERIFIED",
-                    "fp32_vs_int8_cosine_sim": "UNVERIFIED",
-                    "recall_retention_delta_pct": "UNVERIFIED",
-                    "cpu_speedup_factor": "UNVERIFIED",
-                },
-            },
+            "onnx_verification": onnx_verification_block,
             "licenses": {
                 "code_license": {
                     "type": "MIT License",
@@ -981,22 +1017,36 @@ All rates report the exact success count $(k/10)$ and the **Wilson 95% Confidenc
     md += _strat_hdr + _strat_rows
 
     int8_info = onnx_info.get("int8_quantization_properties", {})
+    fp32_lat = onnx_info.get("onnx_fp32_end_to_end_cpu_latency", {})
+    fp32_lat_str = (
+        f"{fp32_lat['mean_ms']} ms mean / {fp32_lat['p95_ms']} ms p95 (N={fp32_lat['n']})"
+        if isinstance(fp32_lat, dict) and "mean_ms" in fp32_lat
+        else "UNVERIFIED"
+    )
+    node_info = onnx_info.get("node_onnxruntime_fp32", {})
+    node_lat = node_info.get("end_to_end_cpu_latency", {}) if isinstance(node_info, dict) else {}
+    node_lat_str = (
+        f"{node_lat['mean_ms']} ms mean / {node_lat['p95_ms']} ms p95 (N={node_lat['n']})"
+        if isinstance(node_lat, dict) and "mean_ms" in node_lat
+        else "UNVERIFIED"
+    )
+    i8_lat = int8_info.get("end_to_end_cpu_latency", {})
+    i8_lat_str = (
+        f"{i8_lat['mean_ms']} ms mean / {i8_lat['p95_ms']} ms p95 (N={i8_lat['n']})"
+        if isinstance(i8_lat, dict) and "mean_ms" in i8_lat
+        else "UNVERIFIED"
+    )
     md += (
         "\n---\n\n"
-        "## 4. ONNX / INT8 Verification Status\n\n"
-        f"- **Status:** {onnx_info.get('status', 'UNVERIFIED')}\n"
-        f"- **Evaluated runtime:** {onnx_info.get('evaluated_precision', 'UNVERIFIED')}\n"
-        f"- **ONNX FP32 file:** {onnx_info.get('onnx_fp32_file', 'UNVERIFIED')}\n"
-        f"- **ONNX FP32 size / parity cosine / max abs diff:** "
-        f"{onnx_info.get('onnx_fp32_size_mb', 'UNVERIFIED')} / "
-        f"{onnx_info.get('torchscript_vs_onnx_cosine_sim', 'UNVERIFIED')} / "
-        f"{onnx_info.get('onnx_max_abs_diff', 'UNVERIFIED')}\n"
-        f"- **INT8 quantization (size / ratio / cosine / recall delta / speedup):** "
-        f"{int8_info.get('onnx_int8_size_mb', 'UNVERIFIED')} / "
-        f"{int8_info.get('compression_ratio', 'UNVERIFIED')} / "
-        f"{int8_info.get('fp32_vs_int8_cosine_sim', 'UNVERIFIED')} / "
-        f"{int8_info.get('recall_retention_delta_pct', 'UNVERIFIED')} / "
-        f"{int8_info.get('cpu_speedup_factor', 'UNVERIFIED')}\n"
+        "## 4. ONNX / INT8 Verification Status (loaded from `onnx_verification.json`)\n\n"
+        f"- **FP32 ONNX Status:** {onnx_info.get('status', 'UNVERIFIED')}\n"
+        f"- **ONNX FP32 File / Size:** `{onnx_info.get('onnx_fp32_file', 'UNVERIFIED')}` ({onnx_info.get('onnx_fp32_size_mb', 'UNVERIFIED')} MB)\n"
+        f"- **TorchScript vs ONNX FP32 Parity (N=30 real images):** min_cos={onnx_info.get('torchscript_vs_onnx_min_cosine_sim', 'UNVERIFIED')}, mean_cos={onnx_info.get('torchscript_vs_onnx_mean_cosine_sim', 'UNVERIFIED')}, max_abs_diff={onnx_info.get('onnx_max_abs_diff', 'UNVERIFIED')}\n"
+        f"- **Python ONNX FP32 End-to-End CPU Latency:** {fp32_lat_str}\n"
+        f"- **Node.js (`sharp` + `onnxruntime-node`) FP32 End-to-End CPU Latency:** {node_lat_str}\n"
+        f"- **Dynamic INT8 Status:** {int8_info.get('status', 'UNVERIFIED')} ({int8_info.get('onnx_int8_size_mb', 'UNVERIFIED')} MB, {int8_info.get('compression_ratio', 'UNVERIFIED')}x smaller)\n"
+        f"- **FP32 vs INT8 Parity (N=30 real images):** min_cos={int8_info.get('fp32_vs_int8_min_cosine_sim', 'UNVERIFIED')}, mean_cos={int8_info.get('fp32_vs_int8_mean_cosine_sim', 'UNVERIFIED')}\n"
+        f"- **INT8 End-to-End CPU Latency / Speedup:** {i8_lat_str} (speedup={int8_info.get('speedup_vs_fp32_mean', 'UNVERIFIED')}x — rejected on this CPU)\n"
     )
 
     with open(out_path, "w", encoding="utf-8") as f:
