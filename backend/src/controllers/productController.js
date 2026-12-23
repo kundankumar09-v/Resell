@@ -227,45 +227,32 @@ const uploadImages = async (req, res, next) => {
       }
     }
 
-    // Phase 2: graded duplicate decision (SCRUM-30).
-    //
-    // Candidates are pulled through the indexed LSH nibble-bucket query (with
-    // an explicit legacy scan for documents written before that index existed)
-    // and the probe's full variant set is matched with transformation-aware
-    // thresholds. This replaces the old bounded brute-force scan, which also
-    // compared SHA-256 fallback digests as if they were perceptual hashes.
-    //
-    // The check is deliberately GLOBAL, never scoped by a client-supplied
-    // category — the eventual listing's category is chosen later in
-    // POST /api/products, so trusting a category field here would let a
-    // seller scope the check away from the listing that holds the
-    // original image.
-    //
-    // BLOCK (near-identical image copy) rejects the upload outright. REVIEW
-    // (a probable but not conclusive copy) is deliberately allowed through:
-    // visual similarity on its own is never proof of a duplicate, so the
-    // listing carries on to the fraud engine which scores it as a +35 signal.
-    const probeSets = fileHashes.map((fileHash) => typedVariantsFromImages([fileHash]));
-    const { results: gateResults } = await evaluateDuplicateGate({ probeSets });
+    // Phase 2 (fallback): legacy pHash + D4 + LSH gate (SCRUM-30).
+    // Runs ONLY when SSCD is disabled or its ONNX model file is missing; when
+    // SSCD is available above, it is the sole primary upload-gate decision maker.
+    if (!sscdGate.available) {
+      const probeSets = fileHashes.map((fileHash) => typedVariantsFromImages([fileHash]));
+      const { results: gateResults } = await evaluateDuplicateGate({ probeSets });
 
-    const review = gateResults.filter((r) => r.decision === 'REVIEW' && r.best);
-    if (review.length > 0) {
-      console.warn(
-        `[duplicate] ${review.length} uploaded image(s) in the REVIEW band (not blocking): ` +
-          review
-            .map((r) => `${r.best.distance}d/${r.best.relationship}`)
-            .join(', ')
-      );
-    }
+      const review = gateResults.filter((r) => r.decision === 'REVIEW' && r.best);
+      if (review.length > 0) {
+        console.warn(
+          `[duplicate] ${review.length} uploaded image(s) in the REVIEW band (not blocking): ` +
+            review
+              .map((r) => `${r.best.distance}d/${r.best.relationship}`)
+              .join(', ')
+        );
+      }
 
-    const blocked = gateResults.find((r) => r.decision === 'BLOCK' && r.best);
-    if (blocked) {
-      const similarityPct = Math.round((1 - blocked.best.distance / 64) * 100);
-      throw new AppError(
-        `Duplicate image detected (~${similarityPct}% similar to existing listing "${blocked.best.candidateTitle}"). This image is already used in another listing.`,
-        409,
-        'DUPLICATE_IMAGE'
-      );
+      const blocked = gateResults.find((r) => r.decision === 'BLOCK' && r.best);
+      if (blocked) {
+        const similarityPct = Math.round((1 - blocked.best.distance / 64) * 100);
+        throw new AppError(
+          `Duplicate image detected (~${similarityPct}% similar to existing listing "${blocked.best.candidateTitle}"). This image is already used in another listing.`,
+          409,
+          'DUPLICATE_IMAGE'
+        );
+      }
     }
 
     // Phase 3: All hashes are unique — proceed with Cloudinary upload + CV analysis.
@@ -1075,11 +1062,12 @@ const updateProduct = async (req, res, next) => {
         let mirrorHash = null;
         let rotationHashes = [];
         let vflipHash = '';
+        let buffer = null;
 
         // Hashes are always computed server-side — client-submitted
         // hashes are never trusted.
         try {
-          const buffer = await fetchImageBuffer(img.url);
+          buffer = await fetchImageBuffer(img.url);
           hash = await perceptualHashFromBuffer(buffer);
           mirrorHash = await mirrorPerceptualHashFromBuffer(buffer);
           const variants = await orientationHashesFromBuffer(buffer);
@@ -1104,46 +1092,74 @@ const updateProduct = async (req, res, next) => {
         }
 
         if (!retained && img.publicId) newPublicIds.push(img.publicId);
-        verified.push({ img, hash, mirrorHash, rotationHashes, vflipHash, isNew: !retained });
+        verified.push({ img, buffer, hash, mirrorHash, rotationHashes, vflipHash, sscdEmbedding: [], isNew: !retained });
       }
 
-      // Duplicate detection for NEW images — the same graded rules as the
-      // upload-time check:
-      // SCRUM-30: the same graded pipeline the upload gate uses — indexed
-      // LSH candidate retrieval plus transformation-aware matching. Both the
-      // normal and the mirrored/rotated variants are probed so a flipped copy
-      // of an existing image cannot slip through. The scope covers BOTH the
-      // listing's original category and any new category supplied in this
-      // request — a seller can never scope the check away from the listing
-      // that holds the original image by changing the category mid-edit.
-      //
-      // BLOCK rejects the edit outright (nothing is persisted, so there is no
-      // partial update); REVIEW is allowed through and scored by the fraud
-      // engine instead.
-      const requestedCategory = req.body.category !== undefined ? req.body.category : null;
-      const scopeCategories = [
-        ...new Set(
-          [originalCategory, requestedCategory?.toString()].filter(Boolean)
-        ),
-      ];
+      // Stage 5: primary SSCD duplicate gate for newly added images on edit.
+      // When SSCD is disabled or model file is absent, falls back to the legacy
+      // pHash + D4 + LSH gate below.
+      const newItems = verified.filter((v) => v.isNew && v.buffer);
+      const editSscdGate =
+        newItems.length > 0
+          ? await sscdDuplicateService.evaluateUploadGate(
+              newItems.map((v) => v.buffer),
+              { excludeProductId: product._id }
+            )
+          : { available: false, results: [], blocked: null, review: [] };
 
-      const newProbeSets = verified
-        .filter((v) => v.isNew)
-        .map((v) => typedVariantsFromImages([v]));
-      const { results } = await evaluateDuplicateGate({
-        probeSets: newProbeSets,
-        excludeProductId: product._id,
-        categories: scopeCategories,
-      });
+      if (editSscdGate.available) {
+        editSscdGate.results.forEach((r, idx) => {
+          if (newItems[idx] && r.embedding) {
+            newItems[idx].sscdEmbedding = r.embedding;
+          }
+        });
+        if (editSscdGate.review.length > 0) {
+          console.warn(
+            `[duplicate/sscd][edit] ${editSscdGate.review.length} image(s) in REVIEW band: ` +
+              editSscdGate.review.map((r) => `cos=${r.best.similarity.toFixed(3)}`).join(', ')
+          );
+        }
+        if (editSscdGate.blocked) {
+          const pct = Math.round(editSscdGate.blocked.best.similarity * 100);
+          throw new AppError(
+            `Duplicate image detected (${pct}% SSCD match to existing listing "${editSscdGate.blocked.best.title}"). This image is already used in another listing.`,
+            409,
+            'DUPLICATE_IMAGE'
+          );
+        }
+        // Also compute SSCD embeddings for retained images that have a buffer so
+        // the listing's stored embedding set stays complete on edit.
+        for (const v of verified) {
+          if (!v.isNew && v.buffer && (!v.sscdEmbedding || v.sscdEmbedding.length === 0)) {
+            v.sscdEmbedding = await sscdDuplicateService.embedBuffer(v.buffer).catch(() => []);
+          }
+        }
+      } else {
+        const requestedCategory = req.body.category !== undefined ? req.body.category : null;
+        const scopeCategories = [
+          ...new Set(
+            [originalCategory, requestedCategory?.toString()].filter(Boolean)
+          ),
+        ];
 
-      const blockedEdit = results.find((r) => r.decision === 'BLOCK' && r.best);
-      if (blockedEdit) {
-        const similarityPct = Math.round((1 - blockedEdit.best.distance / 64) * 100);
-        throw new AppError(
-          `Duplicate image detected (~${similarityPct}% similar to existing listing "${blockedEdit.best.candidateTitle}"). This image is already used in another listing.`,
-          409,
-          'DUPLICATE_IMAGE'
-        );
+        const newProbeSets = verified
+          .filter((v) => v.isNew)
+          .map((v) => typedVariantsFromImages([v]));
+        const { results } = await evaluateDuplicateGate({
+          probeSets: newProbeSets,
+          excludeProductId: product._id,
+          categories: scopeCategories,
+        });
+
+        const blockedEdit = results.find((r) => r.decision === 'BLOCK' && r.best);
+        if (blockedEdit) {
+          const similarityPct = Math.round((1 - blockedEdit.best.distance / 64) * 100);
+          throw new AppError(
+            `Duplicate image detected (~${similarityPct}% similar to existing listing "${blockedEdit.best.candidateTitle}"). This image is already used in another listing.`,
+            409,
+            'DUPLICATE_IMAGE'
+          );
+        }
       }
     } catch (err) {
       // Verification failed — nothing was persisted. Clean up the newly
@@ -1174,9 +1190,21 @@ const updateProduct = async (req, res, next) => {
     const updatedHashIndex = hashIndexFromVariants(typedVariantsFromImages(verified));
     product.aiAnalysis.hashVariants = updatedHashIndex.hashVariants;
     product.aiAnalysis.hashBuckets = updatedHashIndex.hashBuckets;
+    const updatedSscdEmbeddings = verified
+      .map((v) => v.sscdEmbedding)
+      .filter((e) => Array.isArray(e) && e.length === sscdDuplicateService.SSCD_EMBEDDING_DIM);
+    if (updatedSscdEmbeddings.length > 0) {
+      product.aiAnalysis.sscdEmbeddings = updatedSscdEmbeddings;
+    }
     product.aiAnalysis.lastAnalyzedAt = new Date();
 
     await product.save();
+    if (updatedSscdEmbeddings.length > 0) {
+      sscdDuplicateService.defaultIndex.upsert(product._id, updatedSscdEmbeddings, {
+        title: product.title,
+        sellerId: product.seller,
+      });
+    }
 
     // Queue the full AI analysis re-run through the existing worker pipeline
     await imageProcessingQueue.add('analyze-product', {

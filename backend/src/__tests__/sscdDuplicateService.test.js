@@ -5,6 +5,7 @@ const sharp = require('sharp');
 const {
   SSCD_EMBEDDING_DIM,
   DECISION,
+  getConfig,
   l2Normalize,
   dotProduct,
   classifySimilarity,
@@ -30,6 +31,25 @@ describe('sscdDuplicateService', () => {
     delete process.env.SSCD_BLOCK_THRESHOLD;
     delete process.env.SSCD_REVIEW_THRESHOLD;
     resetSession();
+  });
+
+  test('getConfig defaults SSCD enabled in dev/prod and opt-in under NODE_ENV=test', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    delete process.env.SSCD_ENABLED;
+    try {
+      process.env.NODE_ENV = 'production';
+      expect(getConfig().enabled).toBe(true);
+      process.env.SSCD_ENABLED = 'false';
+      expect(getConfig().enabled).toBe(false);
+
+      delete process.env.SSCD_ENABLED;
+      process.env.NODE_ENV = 'test';
+      expect(getConfig().enabled).toBe(false);
+      process.env.SSCD_ENABLED = 'true';
+      expect(getConfig().enabled).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 
   test('l2Normalize returns unit-length Float32Array and rejects zero/invalid vectors', () => {

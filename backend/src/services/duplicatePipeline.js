@@ -1,6 +1,13 @@
 /**
  * Duplicate Detection Pipeline (SCRUM-30)
  *
+ * @deprecated As the primary upload/edit duplicate gate (Stage 5): superseded
+ * by `services/sscdDuplicateService.js` (Meta SSCD ResNet-50 ONNX FP32 +
+ * in-memory exact cosine search; 88.97% Recall@1 vs 71.03% legacy on the
+ * frozen benchmark). This module is retained as the automatic fallback when
+ * `SSCD_ENABLED=false` or the ONNX model file is absent, and for background
+ * worker / legacy test callers (`imageProcessor.js`, `duplicatePipeline.test.js`).
+ *
  * The legacy duplicate check was a single flat rule: probe every stored 64-bit
  * pHash against every other listing and hard-block on hamming distance <= 12.
  * That conflated three very different things and produced both false blocks

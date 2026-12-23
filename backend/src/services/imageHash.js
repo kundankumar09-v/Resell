@@ -3,6 +3,11 @@ const crypto = require('crypto');
 /**
  * 64-bit perceptual hash (pHash) using DCT (Discrete Cosine Transform).
  *
+ * @deprecated For primary upload/edit duplicate blocking (Stage 5): superseded
+ * by `services/sscdDuplicateService.js` (Meta SSCD ResNet-50 ONNX FP32).
+ * Retained for fallback mode (`SSCD_ENABLED=false` or missing ONNX file),
+ * `fraudDetection.js` (`hammingDistance`), `imageProcessor.js`, and legacy tests.
+ *
  * Algorithm:
  *   1. Resize to 32×32 grayscale
  *   2. Compute 2D DCT

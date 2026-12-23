@@ -35,15 +35,27 @@ const envNum = (name, fallback) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
-const getConfig = () => ({
-  enabled: String(process.env.SSCD_ENABLED || 'false').toLowerCase() === 'true',
-  modelPath: process.env.SSCD_MODEL_PATH
-    ? path.resolve(process.env.SSCD_MODEL_PATH)
-    : DEFAULT_MODEL_PATH,
-  blockThreshold: envNum('SSCD_BLOCK_THRESHOLD', 0.72),
-  reviewThreshold: envNum('SSCD_REVIEW_THRESHOLD', 0.55),
-  intraOpThreads: Math.max(1, Math.floor(envNum('SSCD_INTRA_OP_THREADS', 4))),
-});
+const getConfig = () => {
+  const rawEnabled = process.env.SSCD_ENABLED;
+  // Stage 5: SSCD is the default primary upload/edit gate in dev/prod.
+  // In NODE_ENV=test it stays opt-in unless SSCD_ENABLED=true so legacy pHash
+  // integration tests continue to run unaffected (and avoid Jest vm-realm
+  // Float32Array checks inside onnxruntime-node).
+  const enabled =
+    rawEnabled !== undefined && rawEnabled !== ''
+      ? String(rawEnabled).toLowerCase() === 'true'
+      : process.env.NODE_ENV !== 'test';
+
+  return {
+    enabled,
+    modelPath: process.env.SSCD_MODEL_PATH
+      ? path.resolve(process.env.SSCD_MODEL_PATH)
+      : DEFAULT_MODEL_PATH,
+    blockThreshold: envNum('SSCD_BLOCK_THRESHOLD', 0.72),
+    reviewThreshold: envNum('SSCD_REVIEW_THRESHOLD', 0.55),
+    intraOpThreads: Math.max(1, Math.floor(envNum('SSCD_INTRA_OP_THREADS', 4))),
+  };
+};
 
 /**
  * L2-normalize a numeric array or Float32Array into a Float32Array.

@@ -42,8 +42,10 @@ const OPTIONAL_WITH_DEFAULTS = {
   SAME_SELLER_COLOR_CORR: '0.85',
   DUPLICATE_SCAN_CAP: '500',
   VISUAL_SCAN_CAP: '200',
-  // Stage 4 — SSCD ONNX copy-detection upload gate (opt-in until Stage 5).
-  SSCD_ENABLED: 'false',
+  // Stage 5 — SSCD ONNX copy-detection upload/edit gate is now the default
+  // primary gate in dev/prod (falls back to legacy pHash if disabled or model
+  // file is missing).
+  SSCD_ENABLED: 'true',
   SSCD_BLOCK_THRESHOLD: '0.72',
   SSCD_REVIEW_THRESHOLD: '0.55',
   OBJECT_DETECTION_MIN_SCORE: '0.5',
