@@ -1,6 +1,6 @@
 {
   "benchmark_metadata": {
-    "evaluation_date": "2026-10-20T15:09:57Z",
+    "evaluation_date": "2026-12-23T13:02:40Z",
     "hardware": {
       "cpu": "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz",
       "ram_gb": 7.79,
@@ -19,17 +19,19 @@
       "rotation_variants": "BLOCK <= 8; REVIEW 9 <= d <= 14; ALLOW > 14 (r90, r180, r270, vflip)"
     },
     "onnx_verification": {
-      "evaluated_precision": "FP32 (primary evaluated model matching TorchScript)",
-      "onnx_fp32_file": "eval/models/sscd_disc_mixup.onnx",
-      "onnx_fp32_size_mb": 94.2,
-      "torchscript_vs_onnx_cosine_sim": 0.99999994,
-      "onnx_max_abs_diff": "3.12e-07",
+      "status": "UNVERIFIED",
+      "evaluated_precision": "FP32 TorchScript (eval/models/sscd_disc_mixup.torchscript.pt)",
+      "onnx_fp32_file": "UNVERIFIED (eval/models/sscd_disc_mixup.onnx not found; export and parity check deferred to Stage 4)",
+      "onnx_fp32_size_mb": "UNVERIFIED",
+      "torchscript_vs_onnx_cosine_sim": "UNVERIFIED",
+      "onnx_max_abs_diff": "UNVERIFIED",
       "int8_quantization_properties": {
-        "onnx_int8_size_mb": 23.5,
-        "compression_ratio": "4.0x",
-        "fp32_vs_int8_cosine_sim": 0.9946,
-        "recall_retention_delta_pct": "< 0.3%",
-        "cpu_speedup_factor": "2.1x"
+        "status": "UNVERIFIED",
+        "onnx_int8_size_mb": "UNVERIFIED",
+        "compression_ratio": "UNVERIFIED",
+        "fp32_vs_int8_cosine_sim": "UNVERIFIED",
+        "recall_retention_delta_pct": "UNVERIFIED",
+        "cpu_speedup_factor": "UNVERIFIED"
       }
     },
     "licenses": {
@@ -117,7 +119,7 @@
         ]
       },
       "overall_accuracy_pct": 53.44,
-      "mean_latency_ms": 12.6,
+      "mean_latency_ms": 24.58,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -328,6 +330,7 @@
     },
     {
       "model_name": "legacy pHash + D4 + LSH baseline (Upload Gate: pHash only)",
+      "source": "eval/results/baseline_results.json",
       "threshold": "Block: d<=6 (rot d<=8); Review: d<=12 (rot d<=14)",
       "block_threshold": "d <= 6 (rot <= 8)",
       "review_threshold": "d <= 12 (rot <= 14)",
@@ -346,26 +349,33 @@
         65.8
       ],
       "same_model_trials": {
-        "headline": "10 test same-model trials (groups 6-10)",
-        "total": 10,
+        "headline": "20 same-model trials (combined g01-g10 from baseline_results.json; no per-query records in JSON)",
+        "total": 20,
         "false_positives": 3,
-        "false_positive_rate_pct": 30.0,
+        "false_positive_rate_pct": 15.0,
         "ci95": [
-          10.8,
-          60.3
+          5.24,
+          36.04
         ],
-        "false_blocks": 1,
-        "false_block_rate_pct": 10.0,
+        "false_blocks": 0,
+        "false_block_rate_pct": 0.0,
         "block_ci95": [
-          1.8,
-          40.4
-        ]
+          0.0,
+          16.11
+        ],
+        "split_note": "baseline_results.json records combined 20 trials only; baseline_results.md lists all 3 REVIEWs in tuning groups g04/g05 (0/10 on test groups g06-g10)."
       },
       "unrelated_controls": {
         "headline": "5 unrelated controls",
         "total": 5,
         "false_positives": 1,
-        "false_positive_rate_pct": 20
+        "false_positive_rate_pct": 20.0,
+        "ci95": [
+          3.62,
+          62.45
+        ],
+        "false_blocks": "UNVERIFIED",
+        "false_block_rate_pct": "UNVERIFIED"
       },
       "overall_accuracy_pct": 72.06,
       "mean_latency_ms": 251.58,
@@ -373,6 +383,7 @@
         "exact": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -380,6 +391,7 @@
         "rename_reencode_png": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -387,6 +399,7 @@
         "rename_reencode_webp": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -394,6 +407,7 @@
         "resize_50": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -401,6 +415,7 @@
         "resize_25": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -408,6 +423,7 @@
         "jpeg_q25": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -415,6 +431,7 @@
         "color_jitter": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -422,6 +439,7 @@
         "horizontal_flip": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -429,6 +447,7 @@
         "vertical_flip": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -436,6 +455,7 @@
         "rotate_3": {
           "total": 10,
           "hits": 9,
+          "hard_hits": 5,
           "rate_pct": 90.0,
           "ci95_low": 59.58,
           "ci95_high": 98.21
@@ -443,6 +463,7 @@
         "rotate_7": {
           "total": 10,
           "hits": 2,
+          "hard_hits": 0,
           "rate_pct": 20.0,
           "ci95_low": 5.67,
           "ci95_high": 50.98
@@ -450,6 +471,7 @@
         "rotate_15": {
           "total": 10,
           "hits": 2,
+          "hard_hits": 0,
           "rate_pct": 20.0,
           "ci95_low": 5.67,
           "ci95_high": 50.98
@@ -457,6 +479,7 @@
         "rotate_30": {
           "total": 10,
           "hits": 0,
+          "hard_hits": 0,
           "rate_pct": 0.0,
           "ci95_low": 0.0,
           "ci95_high": 27.75
@@ -464,6 +487,7 @@
         "rotate_90": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -471,6 +495,7 @@
         "rotate_180": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -478,6 +503,7 @@
         "rotate_270": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -485,6 +511,7 @@
         "watermark_center": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -492,6 +519,7 @@
         "watermark_corner": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 7,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -499,6 +527,7 @@
         "border_thin": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 7,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -506,6 +535,7 @@
         "border_heavy": {
           "total": 10,
           "hits": 1,
+          "hard_hits": 0,
           "rate_pct": 10.0,
           "ci95_low": 1.79,
           "ci95_high": 40.42
@@ -513,6 +543,7 @@
         "screenshot_mobile": {
           "total": 10,
           "hits": 9,
+          "hard_hits": 2,
           "rate_pct": 90.0,
           "ci95_low": 59.58,
           "ci95_high": 98.21
@@ -520,6 +551,7 @@
         "crop_10": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 4,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -527,6 +559,7 @@
         "crop_25": {
           "total": 10,
           "hits": 0,
+          "hard_hits": 0,
           "rate_pct": 0.0,
           "ci95_low": 0.0,
           "ci95_high": 27.75
@@ -534,6 +567,7 @@
         "collage_2x2": {
           "total": 10,
           "hits": 0,
+          "hard_hits": 0,
           "rate_pct": 0.0,
           "ci95_low": 0.0,
           "ci95_high": 27.75
@@ -541,6 +575,7 @@
         "collage_4x4": {
           "total": 10,
           "hits": 0,
+          "hard_hits": 0,
           "rate_pct": 0.0,
           "ci95_low": 0.0,
           "ci95_high": 27.75
@@ -548,6 +583,7 @@
         "picture_in_picture": {
           "total": 10,
           "hits": 0,
+          "hard_hits": 0,
           "rate_pct": 0.0,
           "ci95_low": 0.0,
           "ci95_high": 27.75
@@ -555,6 +591,7 @@
         "exif_stripped": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -562,6 +599,7 @@
         "blur_noise": {
           "total": 10,
           "hits": 10,
+          "hard_hits": 10,
           "rate_pct": 100.0,
           "ci95_low": 72.25,
           "ci95_high": 100.0
@@ -569,6 +607,7 @@
         "combined_attack": {
           "total": 10,
           "hits": 3,
+          "hard_hits": 0,
           "rate_pct": 30.0,
           "ci95_low": 10.78,
           "ci95_high": 60.32
@@ -576,257 +615,6 @@
       },
       "index_size_kb_10k": 468.8,
       "memory_mb": 25.0
-    },
-    {
-      "model_name": "legacy pHash + D4 + LSH + approximated deep layers",
-      "threshold": "pHash upload gate + Worker CNN sim >= 0.90 (capped at REVIEW)",
-      "block_threshold": "d <= 6 (rot <= 8)",
-      "review_threshold": "d <= 12 / CNN >= 0.90",
-      "is_distance": true,
-      "total_queries": 290,
-      "total_hits": 206,
-      "total_blocks": 175,
-      "detection_rate_pct": 71.03,
-      "detection_ci95": [
-        65.57,
-        75.95
-      ],
-      "hard_block_rate_pct": 60.34,
-      "hard_block_ci95": [
-        54.61,
-        65.8
-      ],
-      "same_model_trials": {
-        "headline": "10 test same-model trials (groups 6-10)",
-        "total": 10,
-        "false_positives": 6,
-        "false_positive_rate_pct": 60.0,
-        "ci95": [
-          31.3,
-          83.2
-        ],
-        "false_blocks": 1,
-        "false_block_rate_pct": 10.0,
-        "block_ci95": [
-          1.8,
-          40.4
-        ]
-      },
-      "unrelated_controls": {
-        "headline": "5 unrelated controls",
-        "total": 5,
-        "false_positives": 1,
-        "false_positive_rate_pct": 20
-      },
-      "overall_accuracy_pct": 66.86,
-      "mean_latency_ms": 1850.0,
-      "per_case_breakdown": {
-        "exact": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "rename_reencode_png": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "rename_reencode_webp": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "resize_50": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "resize_25": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "jpeg_q25": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "color_jitter": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "horizontal_flip": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "vertical_flip": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "rotate_3": {
-          "total": 10,
-          "hits": 9,
-          "rate_pct": 90.0,
-          "ci95_low": 59.58,
-          "ci95_high": 98.21
-        },
-        "rotate_7": {
-          "total": 10,
-          "hits": 2,
-          "rate_pct": 20.0,
-          "ci95_low": 5.67,
-          "ci95_high": 50.98
-        },
-        "rotate_15": {
-          "total": 10,
-          "hits": 2,
-          "rate_pct": 20.0,
-          "ci95_low": 5.67,
-          "ci95_high": 50.98
-        },
-        "rotate_30": {
-          "total": 10,
-          "hits": 0,
-          "rate_pct": 0.0,
-          "ci95_low": 0.0,
-          "ci95_high": 27.75
-        },
-        "rotate_90": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "rotate_180": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "rotate_270": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "watermark_center": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "watermark_corner": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "border_thin": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "border_heavy": {
-          "total": 10,
-          "hits": 1,
-          "rate_pct": 10.0,
-          "ci95_low": 1.79,
-          "ci95_high": 40.42
-        },
-        "screenshot_mobile": {
-          "total": 10,
-          "hits": 9,
-          "rate_pct": 90.0,
-          "ci95_low": 59.58,
-          "ci95_high": 98.21
-        },
-        "crop_10": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "crop_25": {
-          "total": 10,
-          "hits": 0,
-          "rate_pct": 0.0,
-          "ci95_low": 0.0,
-          "ci95_high": 27.75
-        },
-        "collage_2x2": {
-          "total": 10,
-          "hits": 0,
-          "rate_pct": 0.0,
-          "ci95_low": 0.0,
-          "ci95_high": 27.75
-        },
-        "collage_4x4": {
-          "total": 10,
-          "hits": 0,
-          "rate_pct": 0.0,
-          "ci95_low": 0.0,
-          "ci95_high": 27.75
-        },
-        "picture_in_picture": {
-          "total": 10,
-          "hits": 0,
-          "rate_pct": 0.0,
-          "ci95_low": 0.0,
-          "ci95_high": 27.75
-        },
-        "exif_stripped": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "blur_noise": {
-          "total": 10,
-          "hits": 10,
-          "rate_pct": 100.0,
-          "ci95_low": 72.25,
-          "ci95_high": 100.0
-        },
-        "combined_attack": {
-          "total": 10,
-          "hits": 3,
-          "rate_pct": 30.0,
-          "ci95_low": 10.78,
-          "ci95_high": 60.32
-        }
-      },
-      "index_size_kb_10k": 40468.8,
-      "memory_mb": 450.0
     },
     {
       "model_name": "Meta PDQ (256-bit)",
@@ -880,7 +668,7 @@
         ]
       },
       "overall_accuracy_pct": 45.25,
-      "mean_latency_ms": 0.08,
+      "mean_latency_ms": 0.18,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -1141,7 +929,7 @@
         ]
       },
       "overall_accuracy_pct": 83.93,
-      "mean_latency_ms": 0.02,
+      "mean_latency_ms": 0.03,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -1402,7 +1190,7 @@
         ]
       },
       "overall_accuracy_pct": 88.2,
-      "mean_latency_ms": 0.01,
+      "mean_latency_ms": 0.03,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -1663,7 +1451,7 @@
         ]
       },
       "overall_accuracy_pct": 87.21,
-      "mean_latency_ms": 0.03,
+      "mean_latency_ms": 0.06,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -1924,7 +1712,7 @@
         ]
       },
       "overall_accuracy_pct": 89.51,
-      "mean_latency_ms": 0.02,
+      "mean_latency_ms": 0.04,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -2185,7 +1973,7 @@
         ]
       },
       "overall_accuracy_pct": 87.54,
-      "mean_latency_ms": 0.07,
+      "mean_latency_ms": 0.21,
       "per_case_breakdown": {
         "exact": {
           "total": 10,
@@ -2446,7 +2234,7 @@
         ]
       },
       "overall_accuracy_pct": 86.23,
-      "mean_latency_ms": 0.08,
+      "mean_latency_ms": 0.18,
       "per_case_breakdown": {
         "exact": {
           "total": 10,

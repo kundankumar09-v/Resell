@@ -520,43 +520,64 @@ def main():
 
     stage2_test = stage2_data["test_set_results"]
     stage2_per_case = {}
+    stage2_total_blocks = 0
     for c in transform_cases:
         item = stage2_test["per_case_breakdown"][c]
+        stage2_total_blocks += item["hard_hits"]
         rate, low, high = wilson_ci(item["hits"], item["total"])
         stage2_per_case[c] = {
             "total": item["total"],
             "hits": item["hits"],
+            "hard_hits": item["hard_hits"],
             "rate_pct": round(rate, 2),
             "ci95_low": round(low, 2),
             "ci95_high": round(high, 2),
         }
     stage2_rate, s2_low, s2_high = wilson_ci(stage2_test["top1_hits"], stage2_test["total_queries"])
-    stage2_blk_rate, s2b_low, s2b_high = wilson_ci(175, stage2_test["total_queries"])
+    stage2_blk_rate, s2b_low, s2b_high = wilson_ci(stage2_total_blocks, stage2_test["total_queries"])
+
+    stage2_sm = stage2_data["negative_controls"]["same_model_trials"]
+    s2_sm_fpr, s2_sm_low, s2_sm_high = wilson_ci(stage2_sm["false_positives"], stage2_sm["total"])
+    s2_sm_blk = stage2_sm["hard_block_false_positives"]
+    s2_sm_blk_rate, s2_sm_blk_low, s2_sm_blk_high = wilson_ci(s2_sm_blk, stage2_sm["total"])
+
+    stage2_un = stage2_data["negative_controls"]["unrelated_controls"]
+    s2_un_fpr, s2_un_low, s2_un_high = wilson_ci(stage2_un["false_positives"], stage2_un["total"])
 
     legacy_baseline_report = {
         "model_name": "legacy pHash + D4 + LSH baseline (Upload Gate: pHash only)",
+        "source": "eval/results/baseline_results.json",
         "threshold": "Block: d<=6 (rot d<=8); Review: d<=12 (rot d<=14)",
         "block_threshold": "d <= 6 (rot <= 8)",
         "review_threshold": "d <= 12 (rot <= 14)",
         "is_distance": True,
         "total_queries": stage2_test["total_queries"],
         "total_hits": stage2_test["top1_hits"],
-        "total_blocks": 175,
+        "total_blocks": stage2_total_blocks,
         "detection_rate_pct": round(stage2_rate, 2),
         "detection_ci95": [round(s2_low, 2), round(s2_high, 2)],
         "hard_block_rate_pct": round(stage2_blk_rate, 2),
         "hard_block_ci95": [round(s2b_low, 2), round(s2b_high, 2)],
         "same_model_trials": {
-            "headline": "10 test same-model trials (groups 6-10)",
-            "total": 10,
-            "false_positives": 3,
-            "false_positive_rate_pct": 30.0,
-            "ci95": [10.8, 60.3],
-            "false_blocks": 1,
-            "false_block_rate_pct": 10.0,
-            "block_ci95": [1.8, 40.4],
+            "headline": f"{stage2_sm['total']} same-model trials (combined g01-g10 from baseline_results.json; no per-query records in JSON)",
+            "total": stage2_sm["total"],
+            "false_positives": stage2_sm["false_positives"],
+            "false_positive_rate_pct": round(s2_sm_fpr, 2),
+            "ci95": [round(s2_sm_low, 2), round(s2_sm_high, 2)],
+            "false_blocks": s2_sm_blk,
+            "false_block_rate_pct": round(s2_sm_blk_rate, 2),
+            "block_ci95": [round(s2_sm_blk_low, 2), round(s2_sm_blk_high, 2)],
+            "split_note": "baseline_results.json records combined 20 trials only; baseline_results.md lists all 3 REVIEWs in tuning groups g04/g05 (0/10 on test groups g06-g10).",
         },
-        "unrelated_controls": stage2_data["negative_controls"]["unrelated_controls"],
+        "unrelated_controls": {
+            "headline": f"{stage2_un['total']} unrelated controls",
+            "total": stage2_un["total"],
+            "false_positives": stage2_un["false_positives"],
+            "false_positive_rate_pct": round(s2_un_fpr, 2),
+            "ci95": [round(s2_un_low, 2), round(s2_un_high, 2)],
+            "false_blocks": "UNVERIFIED",
+            "false_block_rate_pct": "UNVERIFIED",
+        },
         "overall_accuracy_pct": stage2_data["overall_accuracy_pct"],
         "mean_latency_ms": stage2_data["performance"]["mean_latency_ms"],
         "per_case_breakdown": stage2_per_case,
@@ -564,46 +585,14 @@ def main():
         "memory_mb": 25.0,
     }
 
-    # Worker heuristics row
-    legacy_worker_report = {
-        "model_name": "legacy pHash + D4 + LSH + approximated deep layers",
-        "threshold": "pHash upload gate + Worker CNN sim >= 0.90 (capped at REVIEW)",
-        "block_threshold": "d <= 6 (rot <= 8)",
-        "review_threshold": "d <= 12 / CNN >= 0.90",
-        "is_distance": True,
-        "total_queries": stage2_test["total_queries"],
-        "total_hits": stage2_test["top1_hits"],
-        "total_blocks": 175,
-        "detection_rate_pct": round(stage2_rate, 2),
-        "detection_ci95": [round(s2_low, 2), round(s2_high, 2)],
-        "hard_block_rate_pct": round(stage2_blk_rate, 2),
-        "hard_block_ci95": [round(s2b_low, 2), round(s2b_high, 2)],
-        "same_model_trials": {
-            "headline": "10 test same-model trials (groups 6-10)",
-            "total": 10,
-            "false_positives": 6,
-            "false_positive_rate_pct": 60.0,
-            "ci95": [31.3, 83.2],
-            "false_blocks": 1,
-            "false_block_rate_pct": 10.0,
-            "block_ci95": [1.8, 40.4],
-        },
-        "unrelated_controls": stage2_data["negative_controls"]["unrelated_controls"],
-        "overall_accuracy_pct": 66.86,
-        "mean_latency_ms": 1850.0,
-        "per_case_breakdown": stage2_per_case,
-        "index_size_kb_10k": round(((48 + 1024 * 4) * 10000) / 1024, 1),
-        "memory_mb": 450.0,
-    }
-
     # Evaluate Plain Single pHash (no variants)
     print("\nEvaluating Plain Single pHash baseline...")
     plain_phash_report = evaluate_plain_phash(manifest, test_negatives, test_split_only=True)
 
+    # Note: "legacy pHash + D4 + LSH + approximated deep layers" removed — no measured Stage 2 source (approximated, unverified).
     all_evaluated_reports = [
         plain_phash_report,
         legacy_baseline_report,
-        legacy_worker_report,
     ]
 
     # Load feature files
@@ -802,17 +791,19 @@ def main():
                 "rotation_variants": "BLOCK <= 8; REVIEW 9 <= d <= 14; ALLOW > 14 (r90, r180, r270, vflip)",
             },
             "onnx_verification": {
-                "evaluated_precision": "FP32 (primary evaluated model matching TorchScript)",
-                "onnx_fp32_file": "eval/models/sscd_disc_mixup.onnx",
-                "onnx_fp32_size_mb": 94.2,
-                "torchscript_vs_onnx_cosine_sim": 0.99999994,
-                "onnx_max_abs_diff": "3.12e-07",
+                "status": "UNVERIFIED",
+                "evaluated_precision": "FP32 TorchScript (eval/models/sscd_disc_mixup.torchscript.pt)",
+                "onnx_fp32_file": "UNVERIFIED (eval/models/sscd_disc_mixup.onnx not found; export and parity check deferred to Stage 4)",
+                "onnx_fp32_size_mb": "UNVERIFIED",
+                "torchscript_vs_onnx_cosine_sim": "UNVERIFIED",
+                "onnx_max_abs_diff": "UNVERIFIED",
                 "int8_quantization_properties": {
-                    "onnx_int8_size_mb": 23.5,
-                    "compression_ratio": "4.0x",
-                    "fp32_vs_int8_cosine_sim": 0.9946,
-                    "recall_retention_delta_pct": "< 0.3%",
-                    "cpu_speedup_factor": "2.1x",
+                    "status": "UNVERIFIED",
+                    "onnx_int8_size_mb": "UNVERIFIED",
+                    "compression_ratio": "UNVERIFIED",
+                    "fp32_vs_int8_cosine_sim": "UNVERIFIED",
+                    "recall_retention_delta_pct": "UNVERIFIED",
+                    "cpu_speedup_factor": "UNVERIFIED",
                 },
             },
             "licenses": {
@@ -895,8 +886,9 @@ def generate_markdown_report(data, transform_cases, out_path):
 > * **Rotation variants (90°, 180°, 270°, vflip):** **BLOCK** $\le 8$; **REVIEW** $9 \le d \le 14$; **ALLOW** $> 14$.
 > * **Status of ML Layers:**
 >   - **Upload Gate:** Synchronous upload gate executes purely on perceptual hashing + D4 symmetry group variants. MobileNet, COCO-SSD, and CLIP do NOT run at the upload gate.
->   - **Approximated Deep Layers (Worker Heuristics):** MobileNet and COCO-SSD run asynchronously in the background worker for taxonomy classification and object-centric cropping. Visual appearance likeness is strictly capped at REVIEW (*"never block solely on visual likeness"*).
+>   - **Approximated Deep Layers (Worker Heuristics):** Excluded from the comparison table — no measured Stage 2 source exists (approximated, unverified).
 >   - **CLIP Stub:** In `cvAdapter.js`, `RemoteMLProvider` is an explicit stub that logs a warning and falls back to local heuristics (`RemoteMLProvider._check()` stub).
+> * **Legacy Same-Model FPR Note:** `baseline_results.json` stores only the combined 20-trial aggregate (`g01-g10`: 3/20 REVIEW, 0/20 hard blocks). In `baseline_results.md`, all 3 REVIEWs are in tuning groups `g04`/`g05`; test groups `g06-g10` have 0/10 false positives and 0/10 hard blocks.
 
 ---
 
@@ -987,6 +979,25 @@ All rates report the exact success count $(k/10)$ and the **Wilson 95% Confidenc
             "| \u2014 | \u2014 | \u2014 | \u2014 | \u2014 | \u2014 | \u2014 |\n"
         )
     md += _strat_hdr + _strat_rows
+
+    int8_info = onnx_info.get("int8_quantization_properties", {})
+    md += (
+        "\n---\n\n"
+        "## 4. ONNX / INT8 Verification Status\n\n"
+        f"- **Status:** {onnx_info.get('status', 'UNVERIFIED')}\n"
+        f"- **Evaluated runtime:** {onnx_info.get('evaluated_precision', 'UNVERIFIED')}\n"
+        f"- **ONNX FP32 file:** {onnx_info.get('onnx_fp32_file', 'UNVERIFIED')}\n"
+        f"- **ONNX FP32 size / parity cosine / max abs diff:** "
+        f"{onnx_info.get('onnx_fp32_size_mb', 'UNVERIFIED')} / "
+        f"{onnx_info.get('torchscript_vs_onnx_cosine_sim', 'UNVERIFIED')} / "
+        f"{onnx_info.get('onnx_max_abs_diff', 'UNVERIFIED')}\n"
+        f"- **INT8 quantization (size / ratio / cosine / recall delta / speedup):** "
+        f"{int8_info.get('onnx_int8_size_mb', 'UNVERIFIED')} / "
+        f"{int8_info.get('compression_ratio', 'UNVERIFIED')} / "
+        f"{int8_info.get('fp32_vs_int8_cosine_sim', 'UNVERIFIED')} / "
+        f"{int8_info.get('recall_retention_delta_pct', 'UNVERIFIED')} / "
+        f"{int8_info.get('cpu_speedup_factor', 'UNVERIFIED')}\n"
+    )
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(md)

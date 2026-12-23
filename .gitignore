@@ -40,3 +40,9 @@ eval/models/*.onnx
 # Benchmark: per-split .npy embedding caches
 # Temporary files; rebuilt automatically from the committed .npz sources
 eval/results/embeddings/temp_*.npy
+
+# Benchmark: source and distractor images (re-downloaded by scripts/eval/download_benchmark_data.py)
+# Excluded from version control pending license review before any public release
+eval/base/
+eval/negatives/
+eval/distractors/

@@ -1,6 +1,6 @@
 # ReSell Duplicate Detection Benchmark: Comprehensive Multi-Model Comparison
 
-**Evaluation Date:** 2026-10-20T15:09:57Z  
+**Evaluation Date:** 2026-12-23T13:02:40Z  
 **Hardware Platform:** Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz | 7.79 GB RAM | OS: Windows 11 (10.0.26300) (All models evaluated on the exact same hardware)  
 **Database Corpus:** **280 indexed items** (20 Base Photos, 10 Same-Model Index Photos, 250 Unrelated Distractor Product Photos)  
 **Retrieval Metric:** **Top-1 Precision@1** (A duplicate is credited ONLY if ground-truth base image is ranked #1 in the database AND meets threshold)  
@@ -14,16 +14,15 @@
 
 | Model / Pipeline | Tuned Thresholds (Block / Review) | Test Top-1 Detection Rate (Recall@1) | Test Hard Block Rate | Test Same-Model FPR (10 trials) | Test Same-Model Hard Blocks | Unrelated FPR (5 controls) | Mean Check Latency (CPU) | Index Size / 10k Items | Memory Footprint |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Plain Single pHash (no variants)** | `Block: d<=6; Review: d<=12` | **51.03%** (148/290) [45.3%, 56.7%] | **40.34%** (?/290) [34.9%, 46.1%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 12.6 ms | 78.1 KB | 5 MB |
-| **legacy pHash + D4 + LSH baseline (Upload Gate: pHash only)** | `Block: d<=6 (rot d<=8); Review: d<=12 (rot d<=14)` | **71.03%** (206/290) [65.6%, 76.0%] | **60.34%** (175/290) [54.6%, 65.8%] | **30.0%** (3/10) [10.8%, 60.3%] | **10.0%** (1/10) | 20.0% (1/5) [0.0%, 100.0%] | 251.6 ms | 468.8 KB | 25 MB |
-| **legacy pHash + D4 + LSH + approximated deep layers** | `pHash upload gate + Worker CNN sim >= 0.90 (capped at REVIEW)` | **71.03%** (206/290) [65.6%, 76.0%] | **60.34%** (175/290) [54.6%, 65.8%] | **60.0%** (6/10) [31.3%, 83.2%] | **10.0%** (1/10) | 20.0% (1/5) [0.0%, 100.0%] | 1850.0 ms | 40468.8 KB | 450 MB |
-| **Meta PDQ (256-bit)** | `Block: 30; Review: 50` | **42.41%** (123/290) [36.9%, 48.2%] | **37.93%** (110/290) [32.5%, 43.6%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.1 ms | 312.5 KB | 15 MB |
+| **Plain Single pHash (no variants)** | `Block: d<=6; Review: d<=12` | **51.03%** (148/290) [45.3%, 56.7%] | **40.34%** (?/290) [34.9%, 46.1%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 24.6 ms | 78.1 KB | 5 MB |
+| **legacy pHash + D4 + LSH baseline (Upload Gate: pHash only)** | `Block: d<=6 (rot d<=8); Review: d<=12 (rot d<=14)` | **71.03%** (206/290) [65.6%, 76.0%] | **60.34%** (175/290) [54.6%, 65.8%] | **15.0%** (3/20) [5.2%, 36.0%] | **0.0%** (0/20) | 20.0% (1/5) [3.6%, 62.5%] | 251.6 ms | 468.8 KB | 25 MB |
+| **Meta PDQ (256-bit)** | `Block: 30; Review: 50` | **42.41%** (123/290) [36.9%, 48.2%] | **37.93%** (110/290) [32.5%, 43.6%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.2 ms | 312.5 KB | 15 MB |
 | **OpenAI CLIP (ViT-B/32)** | `Block: 0.94; Review: 0.75` | **87.24%** (253/290) [82.9%, 90.6%] | **67.59%** (196/290) [62.0%, 72.7%] | **80.0%** (8/10) [49.0%, 94.3%] | **0.0%** (0/10) | 80.0% (4/5) [37.5%, 96.4%] | 0.0 ms | 20000.0 KB | 620 MB |
 | **Meta DINOv2 (ViT-S/14)** | `Block: 0.8; Review: 0.65` | **89.66%** (260/290) [85.6%, 92.7%] | **82.76%** (240/290) [78.0%, 86.7%] | **50.0%** (5/10) [23.7%, 76.3%] | **10.0%** (1/10) | 20.0% (1/5) [3.6%, 62.5%] | 0.0 ms | 15000.0 KB | 95 MB |
-| **Meta SSCD Large (1024-dim) [High-Accuracy]** | `Block: 0.72; Review: 0.55` | **86.55%** (251/290) [82.1%, 90.0%] | **73.45%** (213/290) [68.1%, 78.2%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.0 ms | 40000.0 KB | 185 MB |
+| **Meta SSCD Large (1024-dim) [High-Accuracy]** | `Block: 0.72; Review: 0.55` | **86.55%** (251/290) [82.1%, 90.0%] | **73.45%** (213/290) [68.1%, 78.2%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.1 ms | 40000.0 KB | 185 MB |
 | **Meta SSCD ResNet-50 Strategy (a): Single Embedding [Proposed]** | `Block: 0.72; Review: 0.55` | **88.97%** (258/290) [84.8%, 92.1%] | **72.41%** (210/290) [67.0%, 77.2%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.0 ms | 20000.0 KB | 98 MB |
-| **Meta SSCD ResNet-50 Strategy (b): 6-View Symmetry Probing** | `Block: 0.75; Review: 0.6` | **86.90%** (252/290) [82.5%, 90.3%] | **75.52%** (219/290) [70.3%, 80.1%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.1 ms | 20000.0 KB | 98 MB |
-| **Meta SSCD ResNet-50 Strategy (c): 10-View Multi-Crop Probing** | `Block: 0.78; Review: 0.65` | **85.52%** (248/290) [81.0%, 89.1%] | **73.79%** (214/290) [68.4%, 78.5%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.1 ms | 20000.0 KB | 98 MB |
+| **Meta SSCD ResNet-50 Strategy (b): 6-View Symmetry Probing** | `Block: 0.75; Review: 0.6` | **86.90%** (252/290) [82.5%, 90.3%] | **75.52%** (219/290) [70.3%, 80.1%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.2 ms | 20000.0 KB | 98 MB |
+| **Meta SSCD ResNet-50 Strategy (c): 10-View Multi-Crop Probing** | `Block: 0.78; Review: 0.65` | **85.52%** (248/290) [81.0%, 89.1%] | **73.79%** (214/290) [68.4%, 78.5%] | **0.0%** (0/10) [0.0%, 27.8%] | **0.0%** (0/10) | 0.0% (0/5) [0.0%, 43.5%] | 0.2 ms | 20000.0 KB | 98 MB |
 
 > [!NOTE]
 > **Baseline REVIEW/BLOCK Band Definitions & ML Layer Status:**
@@ -32,8 +31,9 @@
 > * **Rotation variants (90°, 180°, 270°, vflip):** **BLOCK** $\le 8$; **REVIEW** $9 \le d \le 14$; **ALLOW** $> 14$.
 > * **Status of ML Layers:**
 >   - **Upload Gate:** Synchronous upload gate executes purely on perceptual hashing + D4 symmetry group variants. MobileNet, COCO-SSD, and CLIP do NOT run at the upload gate.
->   - **Approximated Deep Layers (Worker Heuristics):** MobileNet and COCO-SSD run asynchronously in the background worker for taxonomy classification and object-centric cropping. Visual appearance likeness is strictly capped at REVIEW (*"never block solely on visual likeness"*).
+>   - **Approximated Deep Layers (Worker Heuristics):** Excluded from the comparison table — no measured Stage 2 source exists (approximated, unverified).
 >   - **CLIP Stub:** In `cvAdapter.js`, `RemoteMLProvider` is an explicit stub that logs a warning and falls back to local heuristics (`RemoteMLProvider._check()` stub).
+> * **Legacy Same-Model FPR Note:** `baseline_results.json` stores only the combined 20-trial aggregate (`g01-g10`: 3/20 REVIEW, 0/20 hard blocks). In `baseline_results.md`, all 3 REVIEWs are in tuning groups `g04`/`g05`; test groups `g06-g10` have 0/10 false positives and 0/10 hard blocks.
 
 ---
 
@@ -82,5 +82,15 @@ All numbers below are **measured in this run** — no pre-baked values.
 | Probing Strategy | Input Views | Thresholds | Test Recall@1 | Hard Block Rate | Same-Model Hard Blocks | Latency (CPU) | Advantage |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
 | **Strategy (a)** | 1 (Whole image) | Blk≥0.72, Rev≥0.55 | **88.97% (258/290)** | **72.41% (210/290)** | **0.0% (0/10)** | 0.0 ms | Fastest inference; single forward pass per query. |
-| **Strategy (b)** | 6 (Plain, H-Flip, V-Flip, 90°, 180°, 270°) | Blk≥0.75, Rev≥0.6 | **86.90% (252/290)** | **75.52% (219/290)** | **0.0% (0/10)** | 0.1 ms | Exact symmetry invariance; covers the full D4 rotation/reflection group. |
-| **Strategy (c)** | 10 (Symmetry views + 4 overlapping 2×2 quadrant tiles) | Blk≥0.78, Rev≥0.65 | **85.52% (248/290)** | **73.79% (214/290)** | **0.0% (0/10)** | 0.1 ms | Maximum robustness against collages, tile grids, and picture-in-picture frames. |
+| **Strategy (b)** | 6 (Plain, H-Flip, V-Flip, 90°, 180°, 270°) | Blk≥0.75, Rev≥0.6 | **86.90% (252/290)** | **75.52% (219/290)** | **0.0% (0/10)** | 0.2 ms | Exact symmetry invariance; covers the full D4 rotation/reflection group. |
+| **Strategy (c)** | 10 (Symmetry views + 4 overlapping 2×2 quadrant tiles) | Blk≥0.78, Rev≥0.65 | **85.52% (248/290)** | **73.79% (214/290)** | **0.0% (0/10)** | 0.2 ms | Maximum robustness against collages, tile grids, and picture-in-picture frames. |
+
+---
+
+## 4. ONNX / INT8 Verification Status
+
+- **Status:** UNVERIFIED
+- **Evaluated runtime:** FP32 TorchScript (eval/models/sscd_disc_mixup.torchscript.pt)
+- **ONNX FP32 file:** UNVERIFIED (eval/models/sscd_disc_mixup.onnx not found; export and parity check deferred to Stage 4)
+- **ONNX FP32 size / parity cosine / max abs diff:** UNVERIFIED / UNVERIFIED / UNVERIFIED
+- **INT8 quantization (size / ratio / cosine / recall delta / speedup):** UNVERIFIED / UNVERIFIED / UNVERIFIED / UNVERIFIED / UNVERIFIED
